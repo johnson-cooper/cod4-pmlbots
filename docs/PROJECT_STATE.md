@@ -4,8 +4,9 @@ Last updated: 2026-12-27 (session 1)
 Branch: `elephantfish` (worktree of promodcod4xbots). Spec: `../PROMOD_COMPETITIVE_BOTS_ORCA_MASTER_PROMPT.md`
 
 ## Milestone status
-- M0 (baselines): IN PROGRESS. Refs cloned, toolchain audited, CoD4x server downloaded; server not yet launched.
-- M1..M5: NOT STARTED. No bot or mod code written yet.
+- M0 (baselines): MOSTLY DONE. Server + unmodified Promod 2.20 EU baseline verified loading on mp_backlot/sd. Standalone unmodified Bot Warfare baseline NOT run (see blocker: needs CoD4x patch zone). Rules/collision matrix not yet written.
+- M1: IN PROGRESS. Integrated `pmlbots` stages, compiles, loads; 3 bots join (`bota/botb/botc`) under Promod. Bots do NOT yet pick team/class or spawn (no K;/spawn events observed); names lack `[BOT]` prefix; stock rank/class patches still active.
+- M2..M5: NOT STARTED.
 
 ## Reference checkouts (read-only, `refs/`, git-ignored; shallow clones)
 | Repo | Commit |
@@ -31,6 +32,21 @@ Branch: `elephantfish` (worktree of promodcod4xbots). Spec: `../PROMOD_COMPETITI
 - Bot Warfare hooks `level.callbackplayerdamage/killed` by chaining (good for Promod).
 - Promod LICENSE = PModEPL; must carry change notices and credit.
 
+## Build / run (all reproducible, isolated; nothing touches Steam folder)
+- `powershell -File scripts/build.ps1 -Deploy`  -> stages `build/pmlbots`, copies to `server/run/mods/pmlbots`
+- `python scripts/xref_check.py build/pmlbots refs/promod4` -> static check of `path::func` refs (0 unresolved at checkpoint)
+- `powershell -File scripts/start_local_server.ps1 -Mod mods/pmlbots -Extra '+set promod_mode custom_public +set bots_manage_add 3 +set bots_main_firstIsHost 0'` (loopback 127.0.0.1:28960; PID in server/run/server.pid; kill with `taskkill /F /IM cod4x18_dedrun.exe`)
+- `python scripts/status.py` -> UDP getstatus (map, players). Server console log: `server/run/mods/pmlbots/qconsole.log`; game log `games_mp.log`.
+- Loose GSC files in the mod dir override mod.ff rawfiles (verified: BW scripts loaded, compile errors reported from loose files). CoD4x `.gsx` hooks (`_callbacksetup.gsx`) work.
+- Binary base assets: official Promod LIVE 2.20 EU zip from promod.github.io (sha256 c53e18a3...dd5da) -> `mod.ff`, `pml220.iwd`, `z_c_r.iwd`. NOT committed (git-ignored `server/`). Real Promod linker isn't available, so mod.ff is the stock release; any new menu/string/asset work is blocked until a linker is available.
+- A mod dir WITHOUT mod.ff makes CoD4x demand `usermaps/cod4x_patchv2/cod4x_patchv2.ff` (not shipped in release/repo; normally fetched from CoD4x update servers) -> that's why standalone Bot Warfare was not baselined.
+
+## Integration findings so far
+- Bot Warfare calls stock functions Promod removed (`_weapons::maydropweapon/isprimaryweapon/issidearm/ishackweapon/isgrenade`, `_rank::getrankforxp/getrankinfominxp`, `_globallogic::leaderdialog`, `_quickmessages::save/restoreheadicon`). Fixed by forking BW to `src/bw` with `_bot_compat.gsc` shims (rank/xp ones are placeholders to be removed with the rank code).
+- `bots_adapter_cod4x.gsc`: debug prints now also `logprint("BWDBG;..")` -> not yet observed in games_mp.log (verify; may need developer dvar or flush).
+- Promod GSC only exists compiled in mod.ff; refs/promod4 source is used for xref checking and as reference. To modify Promod scripts, copy the file into `src/overlay` (loose override) with a change notice (PModEPL).
+
 ## Current blocker
-1. Need CoD4x client on the user's machine to join (needs approval), or run all-bot spectate via server only.
-2. Server first launch unverified.
+1. Installed client is stock CoD4 (not CoD4x): cannot join the CoD4x server (protocol 21) until a CoD4x client is installed. Needs user approval (modifies Steam game dir; better: install into a COPY of the game folder).
+2. Bots idle after joining: need Promod-aware team/class selection (see NEXT_STEPS).
+3. No GSC visibility besides logs: get debug output working.
