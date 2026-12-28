@@ -769,7 +769,15 @@ stance_loop()
 	}
 	
 	// pmlbots: players travel upright and sprint; they only crouch to hold or fight.
-	travelling = isdefined( self.bot.script_goal ) && !isdefined( self.bot.target ) && distancesquared( self.origin, self.bot.script_goal ) > 300 * 300;
+	// (playbook 3.1: leave sprint before the contested threshold - when heading for a hold, sprint only while it is still far away)
+	sprintrange = 300;
+
+	if ( isdefined( self.pml_hold ) && self.pml_hold )
+	{
+		sprintrange = 650;
+	}
+
+	travelling = isdefined( self.bot.script_goal ) && !isdefined( self.bot.target ) && distancesquared( self.origin, self.bot.script_goal ) > sprintrange * sprintrange;
 	
 	if ( toStance == "stand" && !travelling && randomint( 100 ) <= self.bot_pers.behavior.crouch )
 	{
@@ -2606,11 +2614,23 @@ doMantle()
 	self endon( "death" );
 	self endon( "kill_goal" );
 	
+	// pmlbots: a ledge up to ~38 units is one hop; the second jump (which overshoots badly while sprinting and
+	// can land a bot in a pocket behind the obstacle) is only for tall climbs
+	rise = 99;
+
+	if ( isdefined( self.bot.next_wp ) && self.bot.next_wp >= 0 )
+	{
+		rise = level.waypoints[ self.bot.next_wp ].origin[ 2 ] - self.origin[ 2 ];
+	}
+
 	self jump();
-	
-	wait 0.35;
-	
-	self jump();
+
+	if ( rise > 38 )
+	{
+		wait 0.35;
+
+		self jump();
+	}
 }
 
 /*

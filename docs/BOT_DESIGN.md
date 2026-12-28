@@ -32,4 +32,9 @@ Used: role slots E1/E2/R1/R2/S from classes, staggered openings, trade buddy spa
 `stance_loop`: bots with a far script goal and no target stand and sprint instead of random crouching.
 
 ## Known gaps
-No per-map playbooks (no verified data), no trade-awareness/comms, aim lethality not tuned to difficulty profiles, `[BOT]` naming, bot fill logic around humans.
+No named-landmark playbook binding (no verified data; plays and lanes are per-map, see MAP_PLAYS.md), no trade-awareness/comms, aim lethality not tuned to difficulty profiles, `[BOT]` naming, bot fill logic around humans.
+
+## Map plays and anti-stuck (v1.1.0)
+- `_pml_maps.gsc`: per-map play profile (weights + playbook ids) and a lane model (shortest route and alternative routes per site, computed at map load from spawns, bombzones and the waypoint graph); see `docs/MAP_PLAYS.md`.
+- Anti-stuck, in layers: (1) at map load each waypoint link is traced with the player hull (`playerphysicstrace`) and blocked links are dropped if the graph stays connected; (2) goals are issued once, never per tick (the old bomb-fetch bug); (3) `pml_watchdog` per bot: stationary for 3 s -> restart walk, 6 s -> learn/cut the blocked link + side-step, 12 s -> give up the hold spot (remembered as bad for the match), 22 s -> relocate to a nearer waypoint; (4) a no-progress detector (moving but 80+ units closer to the goal not achieved in 16 s) feeds the same ladder, and a bot that gives up twice in 70 s is relocated at once; (5) ledge hop is a single jump unless the rise needs two.
+- Telemetry for testing: dvar `pml_telemetry 1` prints `PMLT;` lines per bot per second; `scripts/analyze_motion.py` flags STILL / LOOP / SPIN; `scripts/motion_batch.ps1` runs maps in parallel.

@@ -1,6 +1,6 @@
 <# Starts the local PMLBots practice server (loopback only, 127.0.0.1) with bots filling the server to 10 players.
    Start-Server.bat [-Preset veteran] [-Map mp_backlot] [-Rotation] [-Port 28961] [-Players 10]
-   -Rotation cycles the five competitive maps (mp_backlot, mp_crash, mp_crossfire, mp_citystreets, mp_strike). #>
+   -Rotation cycles the six Promod maps (mp_backlot, mp_crash, mp_crossfire, mp_citystreets, mp_strike, mp_vacant). #>
 param([string]$Preset = 'veteran', [string]$Map = 'mp_backlot', [switch]$Rotation, [int]$Port = 0, [int]$Players = 10)
 . (Join-Path $PSScriptRoot 'lib.ps1')
 $cfg = Get-PmlConfig
@@ -18,7 +18,7 @@ $sets = [ordered]@{
 }
 foreach ($kv in (Get-Preset $Preset)) { $sets[$kv[0]] = $kv[1] }
 if ($Rotation) {
-    $pool = 'mp_backlot', 'mp_crash', 'mp_crossfire', 'mp_citystreets', 'mp_strike'
+    $pool = 'mp_backlot', 'mp_crash', 'mp_crossfire', 'mp_citystreets', 'mp_strike', 'mp_vacant'
     $sets['sv_maprotation'] = ($pool | ForEach-Object { "gametype sd map $_" }) -join ' '
     # The engine keeps a "maps still to play" list. Starting with +map leaves it empty, so at match end it would restart from the
     # first entry (replaying mp_backlot). Seed it with the maps AFTER the starting map so the first rotation goes to the next one.

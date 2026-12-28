@@ -1,6 +1,6 @@
 # TEST_RESULTS
 
-(Not yet populated. No research video was watched; no claims made.)
+(Results log. T1-T13 below; nothing here is claimed without a log behind it.)
 
 ## 2026-12-27
 - Cloned refs (see PROJECT_STATE). Downloaded CoD4x server 21.3 with checksums.
@@ -50,3 +50,47 @@
   - Installer (`dist/install.ps1`, run from a clean extract of the release zip): found game, downloaded Promod 2.20 and CoD4x server 21.3 with SHA-256 verification, built a hard-linked server folder, generated `xbase_00.iwd` (entries byte-identical to the Python-generated one), installed mods, wrote config. Server started from the installed copy, 10 players, `Set-Difficulty` over rcon works live (found+fixed a bug in the per-team handicap parsing). Not tested: other languages, a game on another drive (copy path), Windows versions other than 11, a fresh machine without my dev files.
   - Other maps (load + ~75 s each, installed server): mp_crash (224 waypoints), mp_crossfire (303), mp_citystreets (206), mp_strike (325) all loaded with 0 script errors. Gameplay on them was not evaluated.
   - Listen server (client hosts, no dedicated server) - NEGATIVE: the client-hosted game did not load the CoD4x `.gsx` bootstrap (no bot output at all); with the same code as a plain `.gsc`, compile failed with `unknown function fs_writeline` (CoD4x server builtin missing in the client-embedded server). Bot Warfare needs the `fs_*` file builtins to read its waypoint CSVs, so a listen server cannot give bots working navigation. Abandoned; the dedicated server stays required. The game's `Mods\pmlbots` was restored to the three Promod files afterwards.
+
+- T13 (stuck / loop / spin test on all 21 stock maps, v1.1.0; 2026-12-28; server-side telemetry, nobody watched the screen):
+  - Method: `pml_telemetry 1` prints one `PMLT;` line per bot per second (position, speed, yaw, goal distance, hold state, next waypoints). `scripts/analyze_motion.py` flags
+    STILL (8+ s without 45 units of progress while it has a goal 150+ away and is not fighting/planting), LOOP (20 s window, 500+ units walked inside a 160-unit radius)
+    and SPIN (5 s, 540+ degrees of yaw at speed < 80). `scripts/motion_batch.ps1` runs up to 7 maps in parallel (more does not fit in the 32-bit server's memory), each in
+    its own instance folder, 10 bots, Veteran preset, 13 minutes real time (no time acceleration is possible: `sv_cheats` is write-protected).
+  - Baseline (code before this work, six playbook maps, 12 min each): 49 events (34 STILL, 7 LOOP, 8 SPIN), 674 stuck-seconds, longest 79 s.
+  - Root causes found and fixed:
+    1. `pml_fetch_bomb` re-issued the walk goal every 0.25 s; each call restarts the walk and prevents Bot Warfare's own 3 s stuck recovery, so bots froze or circled near a dropped bomb (Crash, Vacant: 21 + 4 events).
+    2. Split-play flip-flop (`exec` <-> `set`) made bots spin; fixed with a latched go signal.
+    3. Bot Warfare's ledge hop is a double jump and overshoots a 24-unit ledge when sprinting (Backlot defender spawn exit); now a single hop unless the rise is above 38 units.
+    4. Waypoint links that are physically blocked (props, clip brushes): every link is traced with the player hull at map load and blocked ones are dropped when the graph stays connected (13 on Backlot, 13 Strike, 18 Killhouse, 5 Vacant, 4 Showdown, 3 Shipment, more on other maps; `PMLV` log lines).
+    5. Watchdog (all bots, 1 Hz): stationary 3 s restart walk; 6 s learn and cut the blocked link (`PMLX` lines) plus side-step; 12 s give up the hold spot (remembered as bad for the match); 22 s relocate to a nearer waypoint (also immediately for a second give-up within 70 s). A no-progress detector (moving but never 80 units closer to the goal within 14 s) feeds the same ladder; it caught a whole team circling on Crossfire.
+    6. Class rotation made a defender behave as a sniper mid-round (live class vs role); the role is now used.
+  - Final results, latest run per map (events counted on the final batch of runs; maps marked with an older tag were not re-run after the last small recovery changes, which only touch the stuck path):
+
+| Map | Run | Rounds | STILL | LOOP | SPIN | Longest (s) | Script errors |
+|---|---|---|---|---|---|---|---|
+| mp_backlot | fin10 | 7 | 4 | 0 | 0 | 10 | 0 |
+| mp_bloc | fin7 | 12 | 0 | 0 | 0 | - | 0 |
+| mp_bog | fin9 | 42 | 0 | 0 | 0 | - | 0 |
+| mp_broadcast | fin8 | 7 | 4 | 0 | 0 | 12 | 0 |
+| mp_carentan | fin10 | 10 | 5 | 0 | 0 | 14 | 0 |
+| mp_cargoship | fin9 | 13 | 1 | 0 | 0 | 17 | 0 |
+| mp_citystreets | fin10 | 8 | 2 | 0 | 0 | 17 | 0 |
+| mp_convoy | fin9 | 10 | 3 | 0 | 0 | 17 | 0 |
+| mp_countdown | fin9 | 10 | 0 | 0 | 0 | - | 0 |
+| mp_crash | fin10 | 9 | 1 | 0 | 0 | 15 | 0 |
+| mp_crash_snow | fin9 | 7 | 5 | 0 | 0 | 12 | 0 |
+| mp_creek | fin7 | 17 | 2 | 0 | 0 | 12 | 0 |
+| mp_crossfire | fin9 | 15 | 0 | 0 | 0 | - | 0 |
+| mp_farm | fin10 | 8 | 0 | 0 | 0 | - | 0 |
+| mp_killhouse | fin8 | 17 | 0 | 0 | 0 | - | 0 |
+| mp_overgrown | fin10 | 10 | 2 | 0 | 0 | 19 | 0 |
+| mp_pipeline | fin7 | 10 | 0 | 0 | 0 | - | 0 |
+| mp_shipment | fin9 | 16 | 0 | 0 | 0 | - | 0 |
+| mp_showdown | fin8 | 12 | 0 | 0 | 0 | - | 0 |
+| mp_strike | fin8 | 9 | 0 | 0 | 0 | - | 0 |
+| mp_vacant | fin10 | 10 | 2 | 0 | 0 | 12 | 0 |
+
+  - Totals over the 21 maps: 31 short STILL events, 0 loops, 0 spins, 0 script errors. Longest stall 19 s. The six playbook maps: 9 events (baseline 49), no loop/spin, longest 17 s (baseline 79 s).
+  - Remaining stalls are 8-19 s hesitations that the watchdog clears; the recurring places are Carentan (around (1144,1570), (179,1713), (639,3200)), Crash (1715-1732, 445-459, 140), Citystreets (4526,-1100) and (2927,-280), Overgrown (-351,-3791). They are candidates for waypoint fixes (see NEXT_STEPS).
+  - Not verified: anything a human would see on screen; behaviour with human players joining; whether the 26 bot names seen on mp_bog (rounds last about 15 s there because the bots kill each other quickly) hide a problem; grenade landing accuracy.
+  - Plays: `scripts/analyze_plays.py` on the same logs shows every map using several plays of its own profile and plants happening across plays (29 plants in one batch, 25 started with 36 s or less on the clock). Per-play win rates were not measured.

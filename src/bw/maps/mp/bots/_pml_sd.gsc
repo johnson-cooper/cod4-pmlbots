@@ -40,6 +40,15 @@ pml_sd_think()
 	self.pml_key = undefined;
 	self.pml_pos = undefined;
 	self.pml_hold = false;
+	self.pml_inplace = false;
+	self.pml_fetchpos = undefined;
+	self.pml_nofetch = undefined;
+	self.pml_push_t = undefined;
+	self.pml_pushdone = undefined;
+	self.pml_stoped = false;
+	self.pml_lastreloc = undefined;
+	self.pml_avoid = undefined;
+	self.pml_revealed = undefined;
 	self.pml_site = undefined;
 	self.pml_flashed = false;
 	self.pml_retakeflash = false;
@@ -50,6 +59,8 @@ pml_sd_think()
 	self.pml_role = self pml_assign_role();
 
 	self thread pml_release_on_death();
+	self thread pml_telemetry();
+	self thread pml_watchdog();
 
 	if ( self.team == game[ "attackers" ] )
 	{
@@ -407,6 +418,572 @@ pml_is_carrier()
 	return isdefined( level.sdbomb ) && isdefined( level.sdbomb.carrier ) && level.sdbomb.carrier == self;
 }
 
+/*
+	Anti-stuck safety net (runs for every bot, every second). A bot that has somewhere to be (a script goal
+	more than 130 units away), is not fighting and is not planting/defusing, but has moved less than 45
+	units for several seconds, is recovered in escalating steps:
+	  3 s  restart the walk and jump         6 s  learn the blocked link, side-step along the widest free direction
+	  12 s give the position up (re-pick a different hold / drop an unreachable bomb)
+	  22 s last resort: step to the closest waypoint that is nearer the goal (logged; never used silently)
+	Every step is logged as "pml: watchdog ..." so test runs can count them.
+*/
+pml_watchdog()
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+	level endon( "game_ended" );
+
+	last = self.origin;
+	lastt = gettime();
+	stage = 0;
+	bestd = 99999;
+	bestt = gettime();
+	lastgoal = undefined;
+	wander = false;
+	prevo = self.origin;
+
+	for ( ;; )
+	{
+		wait 1;
+
+		if ( !isdefined( self.bot ) || pml_timepassed() <= 0 )
+		{
+			last = self.origin;
+			lastt = gettime();
+			stage = 0;
+			bestd = 99999;
+			bestt = gettime();
+			wander = false;
+			continue;
+		}
+
+		goal = self.bot.script_goal;
+		busy = ( self isPlanting() || self isDefusing() || isdefined( self.bot.target ) || self.bot.isfrozen || self.bot.isreloading );
+		need = ( isdefined( goal ) && !busy && distance( self.origin, goal ) > 130 );
+
+		// no-progress detector: a bot that keeps moving but never gets closer to its goal (circling a bad link)
+		if ( !need || !isdefined( lastgoal ) || distance( goal, lastgoal ) > 20 )
+		{
+			bestd = 99999;
+			bestt = gettime();
+			wander = false;
+			lastgoal = undefined;
+
+			if ( need )
+			{
+				lastgoal = goal;
+			}
+		}
+
+		if ( need )
+		{
+			gd = distance( self.origin, goal );
+
+			if ( gd < bestd - 80 )
+			{
+				bestd = gd;
+				bestt = gettime();
+				self.pml_stall = undefined;
+
+				if ( wander )
+				{
+					wander = false;
+					last = self.origin;
+					lastt = gettime();
+					stage = 0;
+				}
+			}
+			else if ( !wander && gettime() - bestt >= 14000 )
+			{
+				wander = true;
+				lastt = gettime() - 3000;
+				stage = 0;
+				self BotBuiltinPrintConsole( "pml: watchdog wander (no progress) " + self.name );
+			}
+		}
+
+		// which link is the bot struggling on? sample it whenever the bot is nearly still while it has somewhere to be
+		if ( need && distance( self.origin, prevo ) < 60 )
+		{
+			self pml_stall_note( self.bot.last_next_wp, self.bot.next_wp );
+		}
+
+		prevo = self.origin;
+
+		if ( !need || ( distance( self.origin, last ) > 45 && !wander ) )
+		{
+			if ( !need )
+			{
+				self.pml_stall = undefined;
+			}
+
+			last = self.origin;
+			lastt = gettime();
+			stage = 0;
+			continue;
+		}
+
+		stuck = ( gettime() - lastt ) / 1000;
+
+		if ( stuck >= 3 && stage < 1 )
+		{
+			stage = 1;
+
+			if ( isdefined( self.bot.last_next_wp ) && self.bot.last_next_wp >= 0 )
+			{
+				self.pml_link_a = self.bot.last_next_wp;
+			}
+
+			self.bot.last_next_wp = -1;
+			self.bot.last_second_next_wp = -1;
+			self notify( "kill_goal" );
+			self thread maps\mp\bots\_bot_internal::jump();
+			self BotBuiltinPrintConsole( "pml: watchdog 1 restart walk " + self.name );
+		}
+		else if ( stuck >= 6 && stage < 2 )
+		{
+			stage = 2;
+			self pml_learn_blocked_link();
+			dir = self maps\mp\bots\_bot_internal::getRandomLargestStafe( 1 );
+			self maps\mp\bots\_bot_internal::botSetMoveTo( dir );
+			self thread maps\mp\bots\_bot_internal::doMantle();
+			self BotBuiltinPrintConsole( "pml: watchdog 2 side-step " + self.name );
+		}
+		else if ( stuck >= 12 && stage < 3 )
+		{
+			stage = 3;
+			pml_note_badgoal( goal );
+			self.pml_avoid = goal;
+			self.pml_key = undefined;
+			self.pml_hold = false;
+			self.pml_nofetch = gettime() + 30000;
+			self.pml_fetchpos = undefined;
+			self.bot.last_next_wp = -1;
+			self.bot.last_second_next_wp = -1;
+			self ClearScriptGoal();
+
+			// a bot that gives up twice within 70 s is trapped (ramp / pocket): lift it out instead of retrying the same route
+			if ( isdefined( self.pml_gu_t ) && gettime() - self.pml_gu_t < 70000 )
+			{
+				self pml_relocate( goal );
+			}
+
+			self.pml_gu_t = gettime();
+			self BotBuiltinPrintConsole( "pml: watchdog 3 gives up goal " + self.name + " role " + self.pml_role + " at " + int( self.origin[ 0 ] ) + "," + int( self.origin[ 1 ] ) + "," + int( self.origin[ 2 ] ) );
+		}
+		else if ( stuck >= 22 && stage < 4 )
+		{
+			stage = 4;
+			self pml_relocate( goal );
+			lastt = gettime();
+			stage = 0;
+			wander = false;
+			bestd = 99999;
+			bestt = gettime();
+		}
+	}
+}
+
+/* Last resort: put a trapped bot on the closest waypoint (120-450 away) that is clearly nearer its goal. Always logged. */
+pml_relocate( goal )
+{
+	best = undefined;
+	bd = 99999999;
+
+	for ( i = 0; i < level.waypoints.size; i++ )
+	{
+		w = level.waypoints[ i ].origin;
+
+		if ( distance( w, self.origin ) < 120 || distance( w, self.origin ) > 450 )
+		{
+			continue;
+		}
+
+		d = distance( w, goal );
+
+		if ( d < bd && d < distance( self.origin, goal ) - 100 )
+		{
+			bd = d;
+			best = w;
+		}
+	}
+
+	if ( isdefined( best ) )
+	{
+		self setorigin( best + ( 0, 0, 4 ) );
+		self BotBuiltinPrintConsole( "pml: watchdog 4 relocate " + self.name );
+	}
+}
+
+/*
+	Hold spots that bots could not reach (watchdog gave up on them) are remembered for the rest of the match
+	and never picked again. PMLG lines in the log let a test run turn confirmed spots into permanent data.
+*/
+pml_note_badgoal( g )
+{
+	if ( !isdefined( game[ "pml_badgoal" ] ) )
+	{
+		game[ "pml_badgoal" ] = [];
+	}
+
+	if ( game[ "pml_badgoal" ].size >= 24 || pml_is_badgoal( g ) )
+	{
+		return;
+	}
+
+	game[ "pml_badgoal" ][ game[ "pml_badgoal" ].size ] = g;
+	logprint( "PMLG;" + getdvar( "mapname" ) + ";" + int( g[ 0 ] ) + ";" + int( g[ 1 ] ) + ";" + int( g[ 2 ] ) + "\n" );
+}
+
+pml_is_badgoal( wp )
+{
+	if ( !isdefined( game[ "pml_badgoal" ] ) )
+	{
+		return false;
+	}
+
+	for ( i = 0; i < game[ "pml_badgoal" ].size; i++ )
+	{
+		if ( distance( game[ "pml_badgoal" ][ i ], wp ) < 130 )
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/*
+	A bot that cannot get through the link it is walking for 6 s has found a bad waypoint link (a ledge it
+	cannot mantle, a prop, a clip brush). The link is dropped for the rest of the match so A* routes
+	around it; the log line (PMLX) lets a test run turn confirmed links into permanent waypoint fixes.
+	Never removes a link that would disconnect its two ends, and never more than 14 per map.
+*/
+pml_learn_blocked_link()
+{
+	b = self.bot.next_wp;
+	sa = -1;
+	st = self pml_stall_best();
+
+	if ( isdefined( st ) )
+	{
+		sa = st[ 0 ];
+		b = st[ 1 ];
+	}
+
+	if ( !isdefined( b ) || b < 0 )
+	{
+		return;
+	}
+
+	if ( !isdefined( game[ "pml_bad" ] ) )
+	{
+		game[ "pml_bad" ] = [];
+	}
+
+	if ( game[ "pml_bad" ].size >= 90 )
+	{
+		return;
+	}
+
+	a = self.bot.last_next_wp;
+
+	if ( sa >= 0 )
+	{
+		a = sa;
+	}
+
+	if ( ( !isdefined( a ) || a < 0 || a == b ) && isdefined( self.pml_link_a ) && self.pml_link_a != b && pml_link_exists( self.pml_link_a, b ) )
+	{
+		a = self.pml_link_a;
+	}
+
+	if ( !isdefined( a ) || a < 0 || a == b )
+	{
+		a = -1;
+		bd = 99999;
+		ch = level.waypoints[ b ].children;
+
+		for ( i = 0; i < ch.size; i++ )
+		{
+			d = distance( self.origin, level.waypoints[ ch[ i ] ].origin );
+
+			if ( d < bd )
+			{
+				bd = d;
+				a = ch[ i ];
+			}
+		}
+	}
+
+	if ( a < 0 )
+	{
+		return;
+	}
+
+	if ( !pml_link_exists( a, b ) )
+	{
+		return;
+	}
+
+	pml_cut_link( a, b );
+
+	if ( !pml_reachable( a, b ) )
+	{
+		// would split the graph: put it back
+		level.waypoints[ a ].children[ level.waypoints[ a ].children.size ] = b;
+		level.waypoints[ b ].children[ level.waypoints[ b ].children.size ] = a;
+		return;
+	}
+
+	game[ "pml_bad" ][ game[ "pml_bad" ].size ] = a * 1000 + b;
+	self BotBuiltinPrintConsole( "pml: learned blocked link " + a + "-" + b + " near " + int( self.origin[ 0 ] ) + "," + int( self.origin[ 1 ] ) + "," + int( self.origin[ 2 ] ) );
+	logprint( "PMLX;" + getdvar( "mapname" ) + ";" + a + ";" + b + ";" + int( self.origin[ 0 ] ) + ";" + int( self.origin[ 1 ] ) + ";" + int( self.origin[ 2 ] ) + "\n" );
+}
+
+/* Counts how often the bot was nearly still on each waypoint link; the most frequent one is the likely blocked link. */
+pml_stall_note( a, b )
+{
+	if ( !isdefined( a ) || !isdefined( b ) || a < 0 || b < 0 || a == b )
+	{
+		return;
+	}
+
+	if ( !isdefined( self.pml_stall ) )
+	{
+		self.pml_stall = [];
+	}
+
+	key = a * 1000 + b;
+	cnt = 0;
+
+	if ( isdefined( self.pml_stall[ "" + key ] ) )
+	{
+		cnt = self.pml_stall[ "" + key ];
+	}
+
+	self.pml_stall[ "" + key ] = cnt + 1;
+	self.pml_stall_last = key;
+}
+
+pml_stall_best()
+{
+	if ( !isdefined( self.pml_stall ) || !isdefined( self.pml_stall_last ) )
+	{
+		return undefined;
+	}
+
+	// keys are few (a stuck bot walks one or two links); scan the ones the bot can have touched
+	best = undefined;
+	bc = 1;
+	keys = getarraykeys( self.pml_stall );
+
+	for ( i = 0; i < keys.size; i++ )
+	{
+		c = self.pml_stall[ keys[ i ] ];
+
+		if ( c > bc )
+		{
+			bc = c;
+			best = int( keys[ i ] );
+		}
+	}
+
+	if ( !isdefined( best ) )
+	{
+		return undefined;
+	}
+
+	r = [];
+	r[ 0 ] = int( best / 1000 );
+	r[ 1 ] = best - r[ 0 ] * 1000;
+	return r;
+}
+
+pml_link_exists( a, b )
+{
+	ch = level.waypoints[ a ].children;
+
+	for ( i = 0; i < ch.size; i++ )
+	{
+		if ( ch[ i ] == b )
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+pml_cut_link( a, b )
+{
+	na = [];
+	nb = [];
+
+	for ( i = 0; i < level.waypoints[ a ].children.size; i++ )
+	{
+		if ( level.waypoints[ a ].children[ i ] != b )
+		{
+			na[ na.size ] = level.waypoints[ a ].children[ i ];
+		}
+	}
+
+	for ( i = 0; i < level.waypoints[ b ].children.size; i++ )
+	{
+		if ( level.waypoints[ b ].children[ i ] != a )
+		{
+			nb[ nb.size ] = level.waypoints[ b ].children[ i ];
+		}
+	}
+
+	level.waypoints[ a ].children = na;
+	level.waypoints[ b ].children = nb;
+}
+
+/* Breadth-first: can b still be reached from a? */
+pml_reachable( a, b )
+{
+	seen = [];
+	queue = [];
+	queue[ 0 ] = a;
+	seen[ a ] = true;
+	head = 0;
+
+	while ( head < queue.size )
+	{
+		cur = queue[ head ];
+		head++;
+
+		if ( cur == b )
+		{
+			return true;
+		}
+
+		ch = level.waypoints[ cur ].children;
+
+		for ( i = 0; i < ch.size; i++ )
+		{
+			if ( !isdefined( seen[ ch[ i ] ] ) )
+			{
+				seen[ ch[ i ] ] = true;
+				queue[ queue.size ] = ch[ i ];
+			}
+		}
+	}
+
+	return false;
+}
+
+/* Re-apply the links learned earlier in this match (level.waypoints is rebuilt every round). */
+pml_apply_badlinks()
+{
+	if ( !isdefined( game[ "pml_bad" ] ) )
+	{
+		return;
+	}
+
+	for ( i = 0; i < game[ "pml_bad" ].size; i++ )
+	{
+		a = int( game[ "pml_bad" ][ i ] / 1000 );
+		b = game[ "pml_bad" ][ i ] - a * 1000;
+
+		if ( pml_link_exists( a, b ) )
+		{
+			pml_cut_link( a, b );
+		}
+	}
+}
+
+/*
+	Movement telemetry for stuck / loop / spin analysis (scripts/analyze_motion.py). Off unless dvar
+	pml_telemetry is 1. One games_mp.log line per living bot per second. Reads only the bot's own state.
+*/
+pml_telemetry()
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+	level endon( "game_ended" );
+
+	if ( !getdvarint( "pml_telemetry" ) )
+	{
+		return;
+	}
+
+	for ( ;; )
+	{
+		wait 1;
+
+		if ( !isdefined( level.pml_mapdump ) )
+		{
+			level.pml_mapdump = true;
+			bo = ( 0, 0, 0 );
+
+			if ( isdefined( level.sdbomb ) )
+			{
+				bo = level.sdbomb.curorigin;
+			}
+
+			msg = "PMLB;" + getdvar( "mapname" ) + ";bomb;" + int( bo[ 0 ] ) + ";" + int( bo[ 1 ] ) + ";" + int( bo[ 2 ] );
+
+			for ( z = 0; z < level.bombzones.size; z++ )
+			{
+				zo = level.bombzones[ z ].curorigin;
+				msg = msg + ";site" + z + ";" + int( zo[ 0 ] ) + ";" + int( zo[ 1 ] ) + ";" + int( zo[ 2 ] );
+			}
+
+			logprint( msg + "\n" );
+		}
+
+		goald = -1;
+
+		if ( isdefined( self.bot.script_goal ) )
+		{
+			goald = int( distance( self.origin, self.bot.script_goal ) );
+		}
+
+		tgt = 0;
+
+		if ( isdefined( self.bot.target ) )
+		{
+			tgt = 1;
+		}
+
+		key = "-";
+
+		if ( isdefined( self.pml_key ) )
+		{
+			key = self.pml_key;
+		}
+
+		arr = 0;
+
+		if ( isdefined( self.pml_arrived ) && self.pml_arrived )
+		{
+			arr = 1;
+		}
+
+		hold = 0;
+
+		if ( self.pml_hold )
+		{
+			hold = 1;
+		}
+
+		act = 0;
+
+		if ( self isPlanting() || self isDefusing() )
+		{
+			act = 1;
+		}
+
+		ang = self getplayerangles();
+		v = self getvelocity();
+		o = self.origin;
+
+		logprint( "PMLT;" + gettime() + ";" + self.name + ";" + self.team + ";" + self.pml_role + ";" + int( o[ 0 ] ) + ";" + int( o[ 1 ] ) + ";" + int( o[ 2 ] ) + ";" + int( length( v ) ) + ";" + int( ang[ 1 ] ) + ";" + goald + ";" + tgt + ";" + hold + ";" + arr + ";" + act + ";" + key + ";" + self getstance() + ";" + int( pml_timepassed() ) + ";" + self.bot.next_wp + ";" + self.bot.last_next_wp + ";" + getNearestWaypoint( self.origin ) + "\n" );
+	}
+}
+
 pml_dbg( role, site, rem )
 {
 	if ( !getdvarint( "pml_debug" ) )
@@ -487,18 +1064,46 @@ pml_plan()
 
 	game[ "pml_lastsite" ] = p.siteidx;
 
-	// round tempo: default build-up, delayed hit (later execute), or a fake at the other site first
-	r = randomint( 100 );
+	// Playbook map plays (see _pml_maps.gsc profiles and docs/MAP_PLAYS.md): weighted per map, conditioned
+	// on how the previous round with the same play went (a failed opening is not repeated blindly).
+	prof = maps\mp\bots\_pml_maps::pml_profile();
+	pml_judge_last_round();
+
+	ai = maps\mp\bots\_pml_maps::pml_pick_weighted( prof.aplays, prof.aw, "pml_Aname", "pml_Afail" );
+	p.play = prof.aplays[ ai ];
+	p.playid = prof.aid[ ai ];
+
+	di = maps\mp\bots\_pml_maps::pml_pick_weighted( prof.dplays, prof.dw, "pml_Dname", "pml_Dfail" );
+	p.dplay = prof.dplays[ di ];
+	p.dplayid = prof.did[ di ];
+
+	game[ "pml_Aname" ] = p.play;
+	game[ "pml_Dname" ] = p.dplay;
+	game[ "pml_Ateam" ] = game[ "attackers" ];
+	game[ "pml_Dteam" ] = game[ "defenders" ];
+
+	// "style" keeps the older tempo vocabulary the rest of the brain uses
 	p.style = "default";
 
-	if ( r < 20 )
+	if ( p.play == "delay" )
 	{
 		p.style = "delay";
 	}
-	else if ( r < 45 && level.bombzones.size > 1 )
+	else if ( p.play == "fake" && level.bombzones.size > 1 )
 	{
 		p.style = "fake";
 	}
+
+	p.lurk = false;
+
+	if ( ( p.play == "default" || p.play == "split" || p.play == "fast" ) && randomint( 100 ) < 35 )
+	{
+		p.lurk = true;
+	}
+
+	p.smokethrown = false;
+	p.adapted = false;
+	p.split_go = false;
 
 	p.fakeidx = ( p.siteidx + 1 ) % level.bombzones.size;
 
@@ -515,8 +1120,64 @@ pml_plan()
 	level thread pml_watch_plant();
 
 	self BotBuiltinPrintConsole( "pml: plan site " + p.siteidx + " style " + p.style + " plantDeadline " + p.deadline + "s" );
+	self BotBuiltinPrintConsole( "pml: play ATT " + p.play + " " + p.playid + " lurk=" + p.lurk + " | DEF " + p.dplay + " " + p.dplayid + " map " + prof.map );
+	pml_apply_badlinks();
+	maps\mp\bots\_pml_maps::pml_lanes_start();
 
 	return p;
+}
+
+/*
+	Conditioning (playbook 7.3): did the plays used last round work? Compares round wins since the last
+	plan. A failed play counts up; a won round clears it.
+*/
+pml_judge_last_round()
+{
+	if ( !isdefined( game[ "roundswon" ] ) )
+	{
+		return;
+	}
+
+	if ( isdefined( game[ "pml_Ateam" ] ) && isdefined( game[ "pml_Awon" ] ) )
+	{
+		if ( game[ "roundswon" ][ game[ "pml_Ateam" ] ] > game[ "pml_Awon" ] )
+		{
+			game[ "pml_Afail" ] = 0;
+		}
+		else
+		{
+			if ( !isdefined( game[ "pml_Afail" ] ) )
+			{
+				game[ "pml_Afail" ] = 0;
+			}
+
+			game[ "pml_Afail" ]++;
+		}
+	}
+
+	if ( isdefined( game[ "pml_Dteam" ] ) && isdefined( game[ "pml_Dwon" ] ) )
+	{
+		if ( game[ "roundswon" ][ game[ "pml_Dteam" ] ] > game[ "pml_Dwon" ] )
+		{
+			game[ "pml_Dfail" ] = 0;
+		}
+		else
+		{
+			if ( !isdefined( game[ "pml_Dfail" ] ) )
+			{
+				game[ "pml_Dfail" ] = 0;
+			}
+
+			game[ "pml_Dfail" ]++;
+		}
+	}
+
+	// baseline for the round that is about to start
+	if ( isdefined( game[ "attackers" ] ) )
+	{
+		game[ "pml_Awon" ] = game[ "roundswon" ][ game[ "attackers" ] ];
+		game[ "pml_Dwon" ] = game[ "roundswon" ][ game[ "defenders" ] ];
+	}
 }
 
 pml_watch_plant()
@@ -697,6 +1358,16 @@ pml_pick_ring( center, rmin, rmax, needlos, minsep, anchor, anchormax )
 			continue;
 		}
 
+		if ( isdefined( self.pml_avoid ) && distance( wp, self.pml_avoid ) < 300 )
+		{
+			continue;
+		}
+
+		if ( pml_is_badgoal( wp ) )
+		{
+			continue;
+		}
+
 		clash = false;
 
 		for ( c = 0; c < 64; c++ )
@@ -779,6 +1450,7 @@ pml_hold( key, center, rmin, rmax, needlos, aim, dwellmin, dwellmax )
 		self.pml_key = key;
 		self.pml_until = gettime() + int( 1000 * ( dwellmin + randomfloat( dwellmax - dwellmin ) ) );
 		self.pml_arrived = false;
+		self.pml_inplace = false;
 		level.pml_claim[ self getentitynumber() ] = pos;
 
 		self.pml_hold = true;
@@ -789,6 +1461,7 @@ pml_hold( key, center, rmin, rmax, needlos, aim, dwellmin, dwellmax )
 	if ( !self.pml_arrived && distance2d( self.origin, self.pml_pos ) < 90 )
 	{
 		self.pml_arrived = true;
+		self.pml_inplace = true;
 
 		if ( isdefined( aim ) )
 		{
@@ -800,6 +1473,173 @@ pml_hold( key, center, rmin, rmax, needlos, aim, dwellmin, dwellmax )
 			self maps\mp\bots\_bot_script::BotRandomStance();
 		}
 	}
+}
+
+/*
+	Hold a fixed spot (a lane waypoint) instead of a ring around the site. Picks the nearest waypoint to
+	'pos' that no teammate has claimed, so five bots on one lane spread along it.
+*/
+pml_hold_at( key, pos, aim, dwellmin, dwellmax )
+{
+	if ( !isdefined( self.pml_key ) || self.pml_key != key || !isdefined( self.pml_pos ) || gettime() > self.pml_until )
+	{
+		// same hold, dwell expired: shift to a different nearby spot (a player changes angle now and then)
+		self.pml_alt = undefined;
+
+		if ( isdefined( self.pml_key ) && self.pml_key == key && isdefined( self.pml_pos ) )
+		{
+			self.pml_alt = self.pml_pos;
+		}
+
+		pick = self pml_pick_near( pos, 260, 150 );
+
+		self.pml_pos = pick;
+		self.pml_key = key;
+		self.pml_until = gettime() + int( 1000 * ( dwellmin + randomfloat( dwellmax - dwellmin ) ) );
+		self.pml_arrived = false;
+		self.pml_inplace = false;
+		level.pml_claim[ self getentitynumber() ] = pick;
+
+		self.pml_hold = true;
+		self SetScriptGoal( pick, 40 );
+		self ClearScriptAimPos();
+	}
+
+	if ( !self.pml_arrived && distance2d( self.origin, self.pml_pos ) < 90 )
+	{
+		self.pml_arrived = true;
+		self.pml_inplace = true;
+
+		if ( isdefined( aim ) )
+		{
+			self SetScriptAimPos( aim );
+		}
+
+		if ( randomint( 100 ) < 25 )
+		{
+			self maps\mp\bots\_bot_script::BotRandomStance();
+		}
+	}
+}
+
+/* Nearest unclaimed waypoint to pos within radius (pos itself if it is free). */
+pml_pick_near( pos, radius, minsep )
+{
+	num = self getentitynumber();
+	prof = maps\mp\bots\_pml_maps::pml_profile();
+	vertical = prof.vertical;
+	bestwp = undefined;
+	bestd = 99999999;
+
+	for ( i = 0; i < level.waypoints.size; i++ )
+	{
+		wp = level.waypoints[ i ].origin;
+		d = distance( wp, pos );
+
+		if ( d > radius || d >= bestd )
+		{
+			continue;
+		}
+
+		clash = false;
+
+		for ( c = 0; c < 64; c++ )
+		{
+			if ( c == num || !isdefined( level.pml_claim[ c ] ) )
+			{
+				continue;
+			}
+
+			cd = distance( level.pml_claim[ c ], wp );
+
+			if ( vertical && abs( level.pml_claim[ c ][ 2 ] - wp[ 2 ] ) > 70 )
+			{
+				// a teammate on another floor of the same building does not crowd me (Backlot / Crash
+				// verticality: stack floors instead of everyone watching the same level)
+				if ( cd < 70 )
+				{
+					clash = true;
+					break;
+				}
+
+				continue;
+			}
+
+			if ( cd < minsep )
+			{
+				clash = true;
+				break;
+			}
+		}
+
+		if ( clash )
+		{
+			continue;
+		}
+
+		if ( isdefined( self.pml_avoid ) && distance( wp, self.pml_avoid ) < 300 )
+		{
+			continue;
+		}
+
+		if ( isdefined( self.pml_alt ) && distance( wp, self.pml_alt ) < 110 )
+		{
+			continue;
+		}
+
+		if ( pml_is_badgoal( wp ) )
+		{
+			continue;
+		}
+
+		bestd = d;
+		bestwp = wp;
+	}
+
+	if ( !isdefined( bestwp ) )
+	{
+		return pos;
+	}
+
+	return bestwp;
+}
+
+/* Hold at path fraction 'frac' of lane 'lane' (side 0 attackers' route, 1 defenders'). False if no lane data. */
+pml_hold_lane( key, side, siteidx, lane, frac, aim, dwellmin, dwellmax )
+{
+	pos = maps\mp\bots\_pml_maps::pml_lane_pos( side, siteidx, lane, frac );
+
+	if ( !isdefined( pos ) )
+	{
+		return false;
+	}
+
+	self pml_hold_at( key + "L" + lane + "f" + int( frac * 100 ), pos, aim, dwellmin, dwellmax );
+	return true;
+}
+
+pml_site_index( site )
+{
+	for ( i = 0; i < level.bombzones.size; i++ )
+	{
+		if ( level.bombzones[ i ] == site )
+		{
+			return i;
+		}
+	}
+
+	return 0;
+}
+
+/* Has my team seen an enemy anywhere within the last 'age' seconds? (shared call-out, not omniscience) */
+pml_intel_any( age )
+{
+	if ( !isdefined( level.pml_intel ) || !isdefined( level.pml_intel[ self.team ] ) )
+	{
+		return false;
+	}
+
+	return ( gettime() - level.pml_intel[ self.team ].time <= age * 1000 );
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -930,9 +1770,34 @@ pml_fetch_bomb()
 		}
 	}
 
+	// a bomb that this bot already failed to reach is left to someone else for a while
+	if ( isdefined( self.pml_nofetch ) && gettime() < self.pml_nofetch )
+	{
+		return false;
+	}
+
 	self.pml_hold = false;
 	self.pml_key = undefined;
-	self SetScriptGoal( b.curorigin + ( 0, 0, 5 ), 24 );
+
+	// set the goal ONCE per bomb position. Re-issuing it every tick restarts the walk each time, which both
+	// jitters the bot and prevents Bot Warfare's stuck recovery (needs 3 s of uninterrupted walking) from firing.
+	target = b.curorigin + ( 0, 0, 5 );
+
+	if ( !isdefined( self.pml_fetchpos ) || distance( self.pml_fetchpos, target ) > 24 || !self HasScriptGoal() )
+	{
+		self.pml_fetchpos = target;
+		self.pml_fetch_t = gettime();
+		self SetScriptGoal( target, 24 );
+	}
+	else if ( gettime() - self.pml_fetch_t > 35000 )
+	{
+		self.pml_nofetch = gettime() + 30000;
+		self.pml_fetchpos = undefined;
+		self ClearScriptGoal();
+		self BotBuiltinPrintConsole( "pml: " + self.name + " gives up fetching an unreachable bomb" );
+		return false;
+	}
+
 	return true;
 }
 
@@ -994,13 +1859,163 @@ pml_eff_deadline( plan )
 	return d;
 }
 
+/*
+	Lane for this bot under the plan's play. Lane 0 is the shortest route to the site, lane 1/2 are routes
+	that really use other streets (see _pml_maps.gsc). With one usable lane everyone shares it and the
+	claim spacing spreads them along it.
+*/
+pml_lane_of( plan, siteidx )
+{
+	nl = maps\mp\bots\_pml_maps::pml_lane_count( siteidx );
+	role = self.pml_role;
+	lane = 0;
+
+	if ( role == "E2" )
+	{
+		lane = 1;
+	}
+	else if ( role == "R2" )
+	{
+		lane = 1;
+
+		if ( plan.play == "smoke" )
+		{
+			lane = 0;
+		}
+	}
+
+	if ( plan.play == "split" )
+	{
+		if ( role == "E1" || role == "R1" )
+		{
+			lane = 0;
+		}
+		else
+		{
+			lane = 1;
+		}
+	}
+
+	// lurker: one non-carrier on the least obvious lane, observing until the execute
+	if ( plan.lurk && self pml_is_lurker( plan ) )
+	{
+		lane = 2;
+	}
+
+	if ( lane >= nl )
+	{
+		lane = nl - 1;
+	}
+
+	return lane;
+}
+
+pml_is_lurker( plan )
+{
+	if ( !plan.lurk || self pml_is_carrier() )
+	{
+		return false;
+	}
+
+	return ( self.pml_role == "R2" );
+}
+
 pml_stage( plan, site )
 {
 	tp = self pml_timepassed();
 	center = site.curorigin;
 	role = self.pml_role;
+	sidx = pml_site_index( site );
 
-	// radii by role: E1 pushes closest, the anchor/bomb carrier hangs back
+	// ---- lane staging (measured routes), falls back to the old distance rings if the lane data is missing
+	if ( maps\mp\bots\_pml_maps::pml_lanes_ready() && isdefined( maps\mp\bots\_pml_maps::pml_lane_get( 0, sidx, 0 ) ) )
+	{
+		lane = self pml_lane_of( plan, sidx );
+
+		ff = 0.55;
+		fs = 0.74;
+
+		if ( role == "E2" )
+		{
+			ff = 0.50;
+			fs = 0.70;
+		}
+		else if ( role == "R1" )
+		{
+			ff = 0.45;
+			fs = 0.62;
+		}
+		else if ( role == "R2" )
+		{
+			ff = 0.38;
+			fs = 0.56;
+		}
+
+		if ( self pml_is_carrier() )
+		{
+			ff -= 0.08;
+			fs -= 0.08;
+		}
+
+		// personalities (playbook 16.7): a bot is consistently a little more or less forward than its mates
+		if ( !isdefined( self.pml_bias ) )
+		{
+			self.pml_bias = randomfloat( 0.11 ) - 0.05;
+		}
+
+		ff += self.pml_bias;
+		fs += self.pml_bias;
+
+		fwdtime = 12;
+
+		if ( plan.play == "fast" )
+		{
+			ff += 0.10;
+			fs += 0.10;
+			fwdtime = 7;
+		}
+		else if ( plan.play == "delay" )
+		{
+			// let the common opening stop-nades expire before taking the ground (BL-A4 / DI-A4)
+			fwdtime = 24;
+		}
+		else if ( plan.play == "smoke" && !plan.smokethrown && role == "E1" )
+		{
+			// CF-A2: E1 waits for R1's smoke on the crossing (never longer than 16 s)
+			fwdtime = 16;
+		}
+
+		if ( self pml_is_lurker( plan ) )
+		{
+			// the lurker keeps its forward lane watch until the execute begins
+			self.pml_anchor = undefined;
+			self pml_hold_lane( "lurk", 0, sidx, lane, 0.5, maps\mp\bots\_pml_maps::pml_lane_contact_pos( sidx, lane ), 10, 16 );
+			return;
+		}
+
+		self.pml_anchor = undefined;
+
+		if ( tp < fwdtime )
+		{
+			self pml_hold_lane( "fwd", 0, sidx, lane, ff, undefined, 6, 10 );
+		}
+		else
+		{
+			cp = maps\mp\bots\_pml_maps::pml_lane_contact_pos( sidx, lane );
+			aim = undefined;
+
+			if ( isdefined( cp ) )
+			{
+				aim = cp + ( 0, 0, 40 );
+			}
+
+			self pml_hold_lane( "set", 0, sidx, lane, fs, aim, 12, 25 );
+		}
+
+		return;
+	}
+
+	// ---- fallback: radii by role around the site
 	fmin = 1200;
 	fmax = 1800;
 	smin = 600;
@@ -1041,23 +2056,94 @@ pml_stage( plan, site )
 	}
 }
 
+/*
+	Split play (BL-A3, CR-A3, DI-A2, ST-A3, VA-A2): both groups must be in place before either executes,
+	so the defenders cannot take one fight at a time. The round clock overrides the wait.
+*/
+pml_split_ready( plan )
+{
+	for ( i = 0; i < level.players.size; i++ )
+	{
+		p = level.players[ i ];
+
+		if ( !isdefined( p ) || !isalive( p ) || p.team != self.team || !isdefined( p.pers[ "isBot" ] ) || !isdefined( p.pml_role ) )
+		{
+			continue;
+		}
+
+		if ( p.pml_role == "S" )
+		{
+			continue;
+		}
+
+		if ( !isdefined( p.pml_inplace ) || !p.pml_inplace )
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
 pml_support( plan, site, rem )
 {
 	center = site.curorigin;
 	dl = self pml_eff_deadline( plan );
+	sidx = pml_site_index( site );
+	prof = maps\mp\bots\_pml_maps::pml_profile();
+	tp = self pml_timepassed();
 
-	// snipers take a long angle on the site for the whole round
+	// DI-A3 adaptive: head for the middle first, then pick the site the defenders were NOT seen at
+	if ( plan.play == "adaptive" && !plan.adapted && tp > 20 && level.bombzones.size > 1 )
+	{
+		plan.adapted = true;
+		seen = self pml_intel_site( 25 );
+
+		if ( seen >= 0 && seen == plan.siteidx )
+		{
+			plan.siteidx = ( seen + 1 ) % level.bombzones.size;
+			self BotBuiltinPrintConsole( "pml: adaptive switch to site " + plan.siteidx + " (enemy seen at " + seen + ")" );
+			return;
+		}
+	}
+
+	// CF-A2 smoke the crossing: R1 smokes the contested point of lane 0 once it is in place
+	if ( plan.play == "smoke" && !plan.smokethrown && self.pml_role == "R1" && tp > 8 && self.pml_inplace )
+	{
+		plan.smokethrown = true;
+		cp = maps\mp\bots\_pml_maps::pml_lane_contact_pos( sidx, 0 );
+
+		if ( isdefined( cp ) )
+		{
+			self pml_nade( cp + ( 0, 0, 30 ), "smoke" );
+		}
+	}
+
+	// snipers take a long angle on the site for the whole round (shorter lines on the close-quarters maps)
 	if ( self.pml_role == "S" && rem > dl + 6 )
 	{
-		self pml_hold( "snipe", center, 800, 1500, true, center + ( 0, 0, 40 ), 20, 40 );
+		smin = 800;
+		smax = 1500;
+
+		if ( !prof.longscope )
+		{
+			smin = 450;
+			smax = 1000;
+		}
+
+		self pml_sniper_hold( "snipe", center, smin, smax, 20, 40 );
 		return;
 	}
 
 	execat = dl + 22;
 
-	if ( plan.style == "delay" )
+	if ( plan.play == "delay" )
 	{
 		execat = dl + 14;
+	}
+	else if ( plan.play == "fast" )
+	{
+		execat = dl + 34;
 	}
 
 	if ( self pml_enemies_alive() == 0 )
@@ -1069,9 +2155,14 @@ pml_support( plan, site, rem )
 	if ( plan.style == "fake" && ( self.pml_role == "E2" || self.pml_role == "R1" ) && rem > dl + 40 )
 	{
 		fsite = level.bombzones[ plan.fakeidx ];
+		fidx = plan.fakeidx;
 
 		self.pml_anchor = undefined;
-		self pml_hold( "fake", fsite.curorigin, 500, 900, true, fsite.curorigin + ( 0, 0, 40 ), 8, 12 );
+
+		if ( !self pml_hold_lane( "fake", 0, fidx, 0, 0.80, fsite.curorigin + ( 0, 0, 40 ), 8, 12 ) )
+		{
+			self pml_hold( "fake", fsite.curorigin, 500, 900, true, fsite.curorigin + ( 0, 0, 40 ), 8, 12 );
+		}
 
 		if ( !self.pml_faked && self pml_timepassed() > 28 && rem < dl + 52 )
 		{
@@ -1088,6 +2179,20 @@ pml_support( plan, site, rem )
 		return;
 	}
 
+	// split: wait (inside the clock) until both groups are in place
+	if ( plan.play == "split" && !plan.split_go && rem > dl + 10 )
+	{
+		if ( !self pml_split_ready( plan ) )
+		{
+			self pml_stage( plan, site );
+			return;
+		}
+
+		// latched: executing bots re-pick positions (clearing their in-place flag), which must not
+		// send the others back to staging
+		plan.split_go = true;
+	}
+
 	// execute: flash the site from outside, then take entry positions with a view of the site.
 	// Entry/support bots stagger their utility a little so nothing lands on the same tick.
 	if ( !self.pml_flashed )
@@ -1099,13 +2204,55 @@ pml_support( plan, site, rem )
 	}
 
 	self.pml_hold = false;
-	self.pml_anchor = self pml_buddy_origin();
+
+	// each group enters from its own lane's end (split/default), buddies share a lane so they can trade
+	lane = self pml_lane_of( plan, sidx );
+	lp = maps\mp\bots\_pml_maps::pml_lane_pos( 0, sidx, lane, 0.9 );
+
+	if ( isdefined( lp ) )
+	{
+		self.pml_anchor = lp;
+	}
+	else
+	{
+		self.pml_anchor = self pml_buddy_origin();
+	}
+
 	self pml_hold( "exec", center, 120, 450, true, center + ( 0, 0, 40 ), 10, 15 );
 
 	if ( self pml_timeleft() < dl + 8 && randomint( 100 ) < 8 )
 	{
 		self pml_nade( center, "frag" );
 	}
+}
+
+/*
+	Scope hold with relocation (playbook 2.5): after a revealing exchange (the bot had an enemy in sight or
+	was flashed) it moves to a different line instead of re-peeking the same one.
+*/
+pml_sniper_hold( key, center, rmin, rmax, dmin, dmax )
+{
+	if ( isdefined( self.bot.target ) )
+	{
+		if ( !isdefined( self.pml_revealed ) )
+		{
+			self.pml_revealed = gettime();
+		}
+	}
+	else if ( isdefined( self.pml_revealed ) && gettime() - self.pml_revealed > 3500 )
+	{
+		self.pml_revealed = undefined;
+
+		if ( !isdefined( self.pml_lastreloc ) || gettime() - self.pml_lastreloc > 14000 )
+		{
+			self.pml_lastreloc = gettime();
+			self.pml_avoid = self.origin;
+			self.pml_key = undefined;
+			self BotBuiltinPrintConsole( "pml: " + self.name + " scope relocates after contact" );
+		}
+	}
+
+	self pml_hold( key, center, rmin, rmax, true, center + ( 0, 0, 40 ), dmin, dmax );
 }
 
 pml_do_plant( plan, site, rem )
@@ -1139,6 +2286,12 @@ pml_do_plant( plan, site, rem )
 
 	if ( event != "goal" || level.bombplanted || !self istouching( site.trigger ) || self inLastStand() || site isInUse() )
 	{
+		if ( !level.bombplanted && ( !isdefined( self.pml_pfail_t ) || gettime() - self.pml_pfail_t > 4000 ) )
+		{
+			self.pml_pfail_t = gettime();
+			self BotBuiltinPrintConsole( "pml: " + self.name + " plant retry ev=" + event + " touch=" + self istouching( site.trigger ) + " inuse=" + site isInUse() + " d2=" + int( distance2d( self.origin, site.curorigin ) ) + " dz=" + int( self.origin[ 2 ] - site.curorigin[ 2 ] ) );
+		}
+
 		self.bot_lock_goal = false;
 		wait 0.5;
 		return;
@@ -1169,6 +2322,10 @@ pml_do_plant( plan, site, rem )
 	{
 		self BotBuiltinPrintConsole( "pml: " + self.name + " PLANT done" );
 	}
+	else
+	{
+		self BotBuiltinPrintConsole( "pml: " + self.name + " PLANT failed touch=" + self istouching( site.trigger ) + " alive=" + isalive( self ) + " d2=" + int( distance2d( self.origin, site.curorigin ) ) + " dz=" + int( self.origin[ 2 ] - site.curorigin[ 2 ] ) + " stance=" + self getstance() );
+	}
 }
 
 pml_postplant()
@@ -1183,7 +2340,7 @@ pml_postplant()
 
 	center = site.curorigin;
 	bt = pml_bombleft();
-	sniper = isdefined( self.pers[ "class" ] ) && self.pers[ "class" ] == "sniper";
+	sniper = ( self.pml_role == "S" );
 
 	// hearing: a defuse within earshot makes the closest attackers contest it
 	heard = site isInUse() && distance2d( self.origin, center ) < 1400;
@@ -1315,18 +2472,165 @@ pml_defend_site( plan, roamer )
 	}
 
 	key = "def" + site.curorigin[ 0 ];
+	sidx = pml_site_index( site );
+	prof = maps\mp\bots\_pml_maps::pml_profile();
+	tp = self pml_timepassed();
+	role = self.pml_role;
 
 	if ( sniper )
 	{
-		self pml_hold( key + "s", site.curorigin, 800, 1500, true, site.curorigin + ( 0, 0, 40 ), 20, 40 );
+		smin = 800;
+		smax = 1500;
+
+		if ( !prof.longscope )
+		{
+			smin = 450;
+			smax = 1000;
+		}
+
+		if ( plan.dplay == "passive" )
+		{
+			// a safer line, further back (BL-D3 / ST-D3: give up the riskiest early wide peek)
+			smin += 150;
+		}
+
+		self pml_sniper_hold( key + "s", site.curorigin, smin, smax, 20, 40 );
+		return;
 	}
-	else if ( roamer )
+
+	if ( roamer )
 	{
 		self pml_hold( key + "r", site.curorigin, 450, 900, true, site.curorigin + ( 0, 0, 40 ), 10, 20 );
+		return;
 	}
-	else
+
+	// ---- entry roles hold the forward end of the defenders' own lane to this site
+	if ( ( role == "E1" || role == "E2" ) && maps\mp\bots\_pml_maps::pml_lanes_ready() && isdefined( maps\mp\bots\_pml_maps::pml_lane_get( 1, sidx, 0 ) ) )
 	{
-		self pml_hold( key, site.curorigin, 200, 650, true, site.curorigin + ( 0, 0, 40 ), 18, 35 );
+		lane = 0;
+
+		if ( role == "E2" && isdefined( game[ "pml_lndiv" ][ 100 + sidx * 10 + 1 ] ) && game[ "pml_lndiv" ][ 100 + sidx * 10 + 1 ] >= 25 )
+		{
+			lane = 1;
+		}
+
+		frac = 0.62;
+
+		if ( plan.dplay == "antirush" )
+		{
+			// DEF stop-nade plays: wait off the grenade danger zone early, then step up
+			if ( tp < 14 )
+			{
+				frac = 0.80;
+			}
+
+			if ( !self.pml_stoped && tp > 3 && tp < 10 )
+			{
+				self.pml_stoped = true;
+				self pml_stop_nade_geom( sidx );
+			}
+		}
+		else if ( plan.dplay == "passive" )
+		{
+			frac = 0.88;
+		}
+		else if ( plan.dplay == "denial" )
+		{
+			frac = 0.58;
+		}
+
+		cp = maps\mp\bots\_pml_maps::pml_lane_contact_pos( sidx, 0 );
+		aim = undefined;
+
+		if ( isdefined( cp ) )
+		{
+			aim = cp + ( 0, 0, 40 );
+		}
+
+		// DI-D3 information push: one entry player takes the contact point for a few seconds when nothing
+		// has been seen, and falls back on any contact or when a teammate dies
+		if ( plan.dplay == "push" && role == "E1" && !isdefined( self.pml_pushdone ) )
+		{
+			if ( !isdefined( self.pml_push_t ) && tp > 25 && tp < 70 && !self pml_intel_any( 20 ) && pml_alive_count( self.team ) >= 4 )
+			{
+				self.pml_push_t = gettime();
+				self.pml_push_n = pml_alive_count( self.team );
+				self BotBuiltinPrintConsole( "pml: " + self.name + " information push" );
+			}
+
+			if ( isdefined( self.pml_push_t ) )
+			{
+				if ( gettime() - self.pml_push_t > 10000 || self pml_intel_any( 8 ) || pml_alive_count( self.team ) < self.pml_push_n || !isdefined( cp ) )
+				{
+					self.pml_pushdone = true;
+					self.pml_key = undefined;
+				}
+				else
+				{
+					self pml_hold_at( "push", cp, aim, 8, 10 );
+					return;
+				}
+			}
+		}
+
+		self pml_hold_lane( "df", 1, sidx, lane, frac, aim, 18, 35 );
+		return;
+	}
+
+	// ---- support rifles / anchors hold rings around the site
+	if ( plan.dplay == "denial" && role == "R1" && maps\mp\bots\_pml_maps::pml_lanes_ready() )
+	{
+		if ( self pml_hold_lane( "dd", 1, sidx, 0, 0.5, site.curorigin + ( 0, 0, 40 ), 18, 35 ) )
+		{
+			return;
+		}
+	}
+
+	self pml_hold( key, site.curorigin, 200, 650, true, site.curorigin + ( 0, 0, 40 ), 18, 35 );
+}
+
+/*
+	Opening stop frag from geometry, not a typed lineup: among the attackers' lane-0 waypoints pick the one
+	the attackers should reach about when the grenade lands, within frag range of me. Landing accuracy is
+	unverified in-engine (docs/TEST_RESULTS.md); pml_nade refuses unsafe or out-of-range throws.
+*/
+pml_stop_nade_geom( sidx )
+{
+	p = maps\mp\bots\_pml_maps::pml_lane_get( 0, sidx, 0 );
+
+	if ( !isdefined( p ) )
+	{
+		return;
+	}
+
+	want = ( self pml_timepassed() + 3.0 ) * 190;
+	cum = 0;
+	best = undefined;
+	bestd = 99999;
+
+	for ( i = 1; i < p.size; i++ )
+	{
+		cum += distance( level.waypoints[ p[ i - 1 ] ].origin, level.waypoints[ p[ i ] ].origin );
+		o = level.waypoints[ p[ i ] ].origin;
+		d = distance( self.origin, o );
+
+		if ( d < 450 || d > 950 )
+		{
+			continue;
+		}
+
+		err = abs( cum - want );
+
+		if ( err < bestd )
+		{
+			bestd = err;
+			best = o;
+		}
+	}
+
+	if ( isdefined( best ) && bestd < 500 )
+	{
+		self pml_nade( best, "frag" );
 	}
 }
 

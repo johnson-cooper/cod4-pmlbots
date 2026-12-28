@@ -1,12 +1,13 @@
 # PROJECT STATE (update after every milestone)
 
-Last updated: 2026-12-27 (session 1)
-Branch: `elephantfish` (worktree of promodcod4xbots). Spec: `../PROMOD_COMPETITIVE_BOTS_ORCA_MASTER_PROMPT.md`
+Last updated: 2026-12-28 (v1.1.0)
+Branch: `read-master-prompt-coordinate` (worktree of promodcod4xbots), tracks `origin/main` (github.com/johnson-cooper/cod4-pmlbots). Spec: `../PROMOD_COMPETITIVE_BOTS_ORCA_MASTER_PROMPT.md`
 
 ## Milestone status
-- M0 (baselines): MOSTLY DONE. Server + unmodified Promod 2.20 EU baseline verified loading on mp_backlot/sd. Standalone unmodified Bot Warfare baseline NOT run (see blocker: needs CoD4x patch zone). Rules/collision matrix not yet written.
-- M1: IN PROGRESS (bots now pick Promod team+class via menu path and fight; see TEST_RESULTS T5). Integrated `pmlbots` stages, compiles, loads; 3 bots join (`bota/botb/botc`) under Promod. Bots do NOT yet pick team/class or spawn (no K;/spawn events observed); names lack `[BOT]` prefix; stock rank/class patches still active.
-- M2..M5: NOT STARTED.
+- M0-M3 (baselines, bots joining/choosing Promod classes, S&D planner, difficulty profiles, class rotation, installer, release v1.0.0): DONE and released.
+- M4 (v1.1.0): per-map plays from the competitive playbook (`_pml_maps.gsc`, see `docs/MAP_PLAYS.md`) and anti-stuck work (watchdog, link validation, bomb-fetch fix, ledge fix).
+  Verified by motion telemetry on all 21 stock maps (TEST_RESULTS T13).
+- Not done / open: see `docs/NEXT_STEPS.md`.
 
 ## Reference checkouts (read-only, `refs/`, git-ignored; shallow clones)
 | Repo | Commit |
@@ -33,7 +34,7 @@ Branch: `elephantfish` (worktree of promodcod4xbots). Spec: `../PROMOD_COMPETITI
 - Promod LICENSE = PModEPL; must carry change notices and credit.
 
 ## Server location
-Server runtime now lives on SSD: `C:\pmlbots_server\run` (scripts auto-detect; env `PMLBOTS_RUN` overrides). `server/run` on E: is the old USB copy and can be deleted. Server port: 28961 (client join: `connect 127.0.0.1:28961`).
+Dev server tree: `server/run` (git-ignored; `scripts/build.ps1 -Deploy` writes `server/run/mods/pmlbots`). Per-map test instances live in `server/inst/<map>` (junctions to `server/run` main/zone/usermaps). `PMLBOTS_RUN` overrides the run dir. Dev server port 28961; motion tests use 28981+.
 
 ## Build / run (all reproducible, isolated; nothing touches Steam folder)
 - `powershell -File scripts/build.ps1 -Deploy`  -> stages `build/pmlbots`, copies to `server/run/mods/pmlbots`
@@ -49,7 +50,5 @@ Server runtime now lives on SSD: `C:\pmlbots_server\run` (scripts auto-detect; e
 - `bots_adapter_cod4x.gsc`: debug prints now also `logprint("BWDBG;..")` -> not yet observed in games_mp.log (verify; may need developer dvar or flush).
 - Promod GSC only exists compiled in mod.ff; refs/promod4 source is used for xref checking and as reference. To modify Promod scripts, copy the file into `src/overlay` (loose override) with a change notice (PModEPL).
 
-## Current blocker
-1. Installed client is stock CoD4 (not CoD4x): cannot join the CoD4x server (protocol 21) until a CoD4x client is installed. Needs user approval (modifies Steam game dir; better: install into a COPY of the game folder).
-2. Bots idle after joining: need Promod-aware team/class selection (see NEXT_STEPS).
-3. No GSC visibility besides logs: get debug output working.
+## Current blockers
+None known. The older blockers (stock client, idle bots, no GSC visibility) were resolved in v1.0.0; see TEST_RESULTS T5-T12.

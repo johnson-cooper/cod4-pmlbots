@@ -6,7 +6,7 @@ and they use the same classes, weapons, grenades and rules as a human player. No
 
 It runs a private, loopback-only CoD4x dedicated server on your machine (`127.0.0.1`). It never connects to public servers.
 
-> **Status: v1.0.0, early release.** Developed and tested with server-side logs on a Windows 11 PC. See [Tested / known limits](#tested--known-limits)
+> **Status: v1.1.0, early release.** Developed and tested with server-side logs on a Windows 11 PC. See [Tested / known limits](#tested--known-limits)
 > before you rely on anything. Feedback and bug reports are welcome (open an issue).
 
 ## What you get
@@ -21,6 +21,12 @@ It runs a private, loopback-only CoD4x dedicated server on your machine (`127.0.
   - Defenders split between sites plus a roamer who only rotates on real sightings; after a plant they group, flash, and send one defuser behind cover.
   - After a plant the survivors spread out and hold crossfires instead of hunting the last defender.
   - Within a match the bots *learn* where enemies first showed up early in earlier rounds and throw opening stop-nades there. (Nothing is saved between matches.)
+- **Map plays from the competitive playbook** (Backlot, Crash, Crossfire, Citystreets, Strike, Vacant; see [docs/MAP_PLAYS.md](docs/MAP_PLAYS.md)):
+  each map has its own mix of attack plays (default foothold, fast pressure, split, fake-and-switch, delayed hit, smoke the crossing, adaptive site choice, lurk)
+  and defence plays (balanced, anti-rush stop-nade, passive/slow anchor, information push, scope bait, room denial). Routes are *measured in the engine* from
+  the spawns, the bombsites and the waypoint graph — nothing is hand-typed — and a play that just lost is not repeated blindly.
+- **Anti-stuck:** every waypoint link is checked against the game's collision hull when a map loads and blocked ones are dropped, bots never re-issue a goal every tick
+  (the cause of frozen bots near a dropped bomb), a per-bot watchdog escalates restart → side-step → give up the spot → last-resort step, and unreachable hold spots are remembered for the match.
 - **Five difficulty presets** — Rookie, Club, Scrim, Veteran (default), Elite — plus **Mixed** (every bot a different level). Difficulty only changes
   *motor skill* (reaction time, aim speed, aim error, target memory, view cone). Bots never see through walls or track hidden players at any level.
 - **Class rotation** — every 2 rounds the bots change classes, and when a human is on the team the bots keep one limited slot (sniper / second specops, alternating)
@@ -37,7 +43,7 @@ It runs a private, loopback-only CoD4x dedicated server on your machine (`127.0.
 
 ## Install (about 2 minutes)
 
-1. Download `PMLBots-1.0.0-windows.zip` from the [Releases page](https://github.com/johnson-cooper/cod4-pmlbots/releases) and extract it somewhere that isn't
+1. Download `PMLBots-1.1.0-windows.zip` from the [Releases page](https://github.com/johnson-cooper/cod4-pmlbots/releases) and extract it somewhere that isn't
    inside your game folder, e.g. `C:\PMLBots`.
 2. Double-click **`Install.bat`**. It finds your game, downloads Promod 2.20 and the CoD4x server 21.3 from their official GitHub releases
    (SHA-256 verified), builds a separate server folder, and adds `Mods\pmlbots` (Promod files only) to your CoD4 folder.
@@ -58,7 +64,7 @@ The installer does **not** modify your game's `main\` or `zone\` folders, replac
 | `elite` | Fastest reactions, tightest aim the bots have |
 | `mixed` | Every bot gets its own random level between Club and Elite |
 
-- **At start:** `Start-Server.bat elite` (also `-Map mp_crash`, `-Rotation` for the five competitive maps).
+- **At start:** `Start-Server.bat elite` (also `-Map mp_crash`, `-Rotation` for the six Promod maps: Backlot, Crash, Crossfire, Citystreets, Strike, Vacant).
 - **While running (no restart, takes effect within ~5 s):** double-click `Set-Difficulty.bat` for a menu, or `Set-Difficulty.bat scrim`.
 - **Handicap match:** `Set-Difficulty.bat veteran -Allies elite -Axis rookie`.
 - **From inside the game:** open the console, `rcon login <password from config.json>`, then `rcon set pml_difficulty 5` (1–5, or 0 = mixed).
@@ -78,11 +84,16 @@ Other settings (`set name value` in a preset or via rcon):
 
 Honest list — please read:
 
-- **Tested:** server-side, on `mp_backlot`, with 10 bots and via logs (kills, headshot rates, plant/defuse timing, class choices, grenade throws).
-  Full results in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md). Skill levels separate clearly in bot-vs-bot tests (e.g. Elite vs Rookie 35:5 kills) but the
-  samples are small, and "feels like a human" has been judged by a single player, not measured.
-- **Other maps** (`mp_crash`, `mp_crossfire`, `mp_citystreets`, `mp_strike`): they load with their waypoint files and ran without script errors in a short check, but gameplay there hasn't been evaluated. The brain is map-agnostic and there is
-  **no map-specific playbook** (callouts, set grenades, wallbangs, routes). That needs positions captured in-game and has not been done. See [docs/RESEARCH.md](docs/RESEARCH.md).
+- **Tested:** server-side with 10 bots and via logs (kills, headshot rates, plant/defuse timing, class choices, grenade throws). Full results in
+  [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md). Skill levels separate clearly in bot-vs-bot tests (e.g. Elite vs Rookie 35:5 kills) but the samples are small, and
+  "feels like a human" has been judged by a single player, not measured.
+- **Stuck / loop testing (v1.1.0):** every stock map (all 21) was run for ~13 minutes with 10 bots and per-second movement telemetry, and the logs were scanned for
+  bots standing still, walking in circles or spinning. Before the fixes the six playbook maps showed 49 such events (longest 79 s); after the fixes the same maps show
+  a handful of 8-16 s stalls that the recovery logic clears, no loops and no spins that matter. Numbers per map are in TEST_RESULTS T13. This is a log-based
+  check, not someone watching the screen: an occasional short hesitation (up to ~15 s) can still happen, mostly around awkward waypoint links.
+- **Map plays:** `mp_backlot`, `mp_crash`, `mp_crossfire`, `mp_citystreets`, `mp_strike`, `mp_vacant` each have their own attack/defence play mix taken from the competitive
+  playbook, and routes ("lanes") computed from the real spawns, bombsites and waypoint graph. Other maps use a generic S&D mix. What is **not** there: named callouts bound to
+  coordinates, set smokes/flashes at hand-verified spots, wallbangs, lineups, strafe jumps, leaning. Those need positions captured in-game and verified. See [docs/MAP_PLAYS.md](docs/MAP_PLAYS.md).
 - **Grenades:** thrown with a heuristic arc; where they land has not been verified in-engine, so expect some misses.
 - **Humans joining:** bot fill/kick and team balancing are configured to keep 5v5, but this is less tested than bot-only play.
 - English-language game installs are the tested case (the installer handles other `localized_*.iwd` packs but this is untested).
@@ -103,11 +114,11 @@ files). Normal CoD4x servers are unaffected.
 ## Under the hood
 
 - `src/bw/` — a fork of [Bot Warfare for CoD4](https://github.com/ineedbots/iw3_bot_warfare) (movement, perception, aim) adapted to Promod and CoD4x.
-- `src/bw/maps/mp/bots/_pml_sd.gsc` — the S&D team brain; `_pml_skill.gsc` — difficulty profiles.
+- `src/bw/maps/mp/bots/_pml_sd.gsc` — the S&D team brain (plans, roles, anti-stuck watchdog); `_pml_maps.gsc` — per-map plays and lane model; `_pml_skill.gsc` — difficulty profiles.
 - `src/overlay/` — CoD4x bootstrapping override.
 - `dist/` — installer, launchers and presets that go into the release zip.
 - `scripts/` — developer tooling (build, log analysis, static call checker). `tools/make_release.ps1` builds the release zip.
-- `docs/` — design, test results, research notes (the research is honest about what could *not* be found).
+- `docs/` — design, [map plays](docs/MAP_PLAYS.md), test results, research notes (the research is honest about what could *not* be found).
 
 Developer build (needs the Promod/CoD4x downloads in `server/dl` as laid out in `docs/PROJECT_STATE.md`): `scripts\build.ps1 -Deploy`, then `scripts\start_local_server.ps1 -Mod mods/pmlbots`.
 

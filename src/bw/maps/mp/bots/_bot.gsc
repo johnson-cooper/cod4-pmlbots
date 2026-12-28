@@ -26,6 +26,7 @@ init()
 	}
 	
 	thread load_waypoints();
+	level thread maps\mp\bots\_pml_maps::pml_lanes_start();
 	cac_init_patch();
 	thread hook_callbacks();
 	
