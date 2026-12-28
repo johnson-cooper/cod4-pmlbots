@@ -16,7 +16,8 @@ Copy-Item "$root\src\overlay\*" $stage -Recurse -Force
 "staged $stage"
 if($Deploy){
   if(Get-Process cod4x18_dedrun -ea 0){ throw 'Stop the server first (taskkill /F /IM cod4x18_dedrun.exe)' }
-  $dst="$root\server\run\mods\pmlbots"
+  $runDir=if($env:PMLBOTS_RUN){$env:PMLBOTS_RUN}elseif(Test-Path 'C:\pmlbots_server\run'){'C:\pmlbots_server\run'}else{"$root\server\run"}
+  $dst="$runDir\mods\pmlbots"
   robocopy $stage $dst /MIR /XF qconsole.log games_mp.log /NFL /NDL /NJH /NJS /np | Out-Null
   if($LASTEXITCODE -ge 8){ throw "robocopy failed $LASTEXITCODE" }
   "deployed $dst"

@@ -32,6 +32,9 @@ Branch: `elephantfish` (worktree of promodcod4xbots). Spec: `../PROMOD_COMPETITI
 - Bot Warfare hooks `level.callbackplayerdamage/killed` by chaining (good for Promod).
 - Promod LICENSE = PModEPL; must carry change notices and credit.
 
+## Server location
+Server runtime now lives on SSD: `C:\pmlbots_server\run` (scripts auto-detect; env `PMLBOTS_RUN` overrides). `server/run` on E: is the old USB copy and can be deleted. Server port: 28961 (client join: `connect 127.0.0.1:28961`).
+
 ## Build / run (all reproducible, isolated; nothing touches Steam folder)
 - `powershell -File scripts/build.ps1 -Deploy`  -> stages `build/pmlbots`, copies to `server/run/mods/pmlbots`
 - `python scripts/xref_check.py build/pmlbots refs/promod4` -> static check of `path::func` refs (0 unresolved at checkpoint)
