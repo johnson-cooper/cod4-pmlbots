@@ -35,7 +35,7 @@ Branch: `elephantfish` (worktree of promodcod4xbots). Spec: `../PROMOD_COMPETITI
 ## Build / run (all reproducible, isolated; nothing touches Steam folder)
 - `powershell -File scripts/build.ps1 -Deploy`  -> stages `build/pmlbots`, copies to `server/run/mods/pmlbots`
 - `python scripts/xref_check.py build/pmlbots refs/promod4` -> static check of `path::func` refs (0 unresolved at checkpoint)
-- `powershell -File scripts/start_local_server.ps1 -Mod mods/pmlbots -Extra '+set promod_mode custom_public +set bots_manage_add 3 +set bots_main_firstIsHost 0'` (loopback 127.0.0.1:28960; PID in server/run/server.pid; kill with `taskkill /F /IM cod4x18_dedrun.exe`)
+- `powershell -File scripts/start_local_server.ps1 -Mod mods/pmlbots -Extra '+set promod_mode custom_public +set bots_manage_add 3 +set bots_main_firstIsHost 0'` (loopback 127.0.0.1:28961; PID in server/run/server.pid; kill with `taskkill /F /IM cod4x18_dedrun.exe`)
 - `python scripts/status.py` -> UDP getstatus (map, players). Server console log: `server/run/mods/pmlbots/qconsole.log`; game log `games_mp.log`.
 - Loose GSC files in the mod dir override mod.ff rawfiles (verified: BW scripts loaded, compile errors reported from loose files). CoD4x `.gsx` hooks (`_callbacksetup.gsx`) work.
 - Binary base assets: official Promod LIVE 2.20 EU zip from promod.github.io (sha256 c53e18a3...dd5da) -> `mod.ff`, `pml220.iwd`, `z_c_r.iwd`. NOT committed (git-ignored `server/`). Real Promod linker isn't available, so mod.ff is the stock release; any new menu/string/asset work is blocked until a linker is available.

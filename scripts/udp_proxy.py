@@ -1,6 +1,6 @@
 import socket,select,sys,time
-LP,SP=28961,28960
-c=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); c.bind(('127.0.0.2',28960))
+LP,SP=28962,28961
+c=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); c.bind(("127.0.0.1",LP))
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
 cli=None; t0=time.time(); log=open('server/run/proxy.log','w')
 while time.time()-t0<float(sys.argv[1]):
