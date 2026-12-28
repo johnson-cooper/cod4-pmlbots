@@ -1,4 +1,5 @@
-# NEXT_STEPS (updated 2026-12-28, v1.1.0)
+# NEXT_STEPS (updated 2026-12-28, v1.1.1)
+
 
 1. **Landmark binding for the playbook.** Plays are map-specific in lane/timing/role terms, but named spots (e.g. "Backlot A-site window", set smokes, wallbangs, lineups) are not bound to coordinates, because the playbook says they must be verified in-game. Capture positions with `pml_telemetry` + a human walking the map, then add them to `_pml_maps.gsc`.
 2. **Not implemented from the playbook:** wallbangs, pixel-perfect lineups, strafe jumps, leaning / peek-shot mechanics, deliberate pre-fire.

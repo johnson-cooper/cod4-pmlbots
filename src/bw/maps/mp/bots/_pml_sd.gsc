@@ -1034,6 +1034,7 @@ pml_plan()
 
 	p = spawnstruct();
 	p.siteidx = randomint( level.bombzones.size );
+	level thread pml_bomb_watch();
 
 	// conditioning: do not attack the same site three rounds in a row
 	if ( !isdefined( game[ "pml_lastsite" ] ) )
@@ -1257,6 +1258,44 @@ pml_track_defuse( proxy )
 pml_timeleft()
 {
 	return maps\mp\gametypes\_globallogic::gettimeremaining() / 1000;
+}
+
+/* Logs who picks the bomb up / drops it and how each round's bomb ends (used by the test analysis). */
+pml_bomb_watch()
+{
+	level endon( "game_ended" );
+
+	last = undefined;
+	planted = false;
+
+	for ( ;; )
+	{
+		wait 0.5;
+
+		if ( !isdefined( level.sdbomb ) )
+		{
+			continue;
+		}
+
+		c = level.sdbomb.carrier;
+
+		if ( isdefined( c ) && ( !isdefined( last ) || c != last ) )
+		{
+			logprint( "PMLBOMB;pickup;" + c.name + ";" + int( pml_timepassed() ) + "\n" );
+			last = c;
+		}
+		else if ( !isdefined( c ) && isdefined( last ) )
+		{
+			logprint( "PMLBOMB;drop;" + int( level.sdbomb.curorigin[ 0 ] ) + ";" + int( level.sdbomb.curorigin[ 1 ] ) + ";" + int( pml_timepassed() ) + "\n" );
+			last = undefined;
+		}
+
+		if ( level.bombplanted && !planted )
+		{
+			planted = true;
+			logprint( "PMLBOMB;planted;" + int( pml_timepassed() ) + "\n" );
+		}
+	}
 }
 
 pml_timepassed()
@@ -1753,6 +1792,12 @@ pml_fetch_bomb()
 		return false;
 	}
 
+	// a bomb that this bot already failed to reach is left to someone else for a while
+	if ( isdefined( self.pml_nofetch ) && gettime() < self.pml_nofetch )
+	{
+		return false;
+	}
+
 	mine = distance( self.origin, b.curorigin );
 
 	for ( i = 0; i < level.players.size; i++ )
@@ -1764,16 +1809,16 @@ pml_fetch_bomb()
 			continue;
 		}
 
+		// a bot that gave up on this bomb does not block the next one
+		if ( isdefined( p.pml_nofetch ) && gettime() < p.pml_nofetch )
+		{
+			continue;
+		}
+
 		if ( distance( p.origin, b.curorigin ) < mine )
 		{
 			return false;
 		}
-	}
-
-	// a bomb that this bot already failed to reach is left to someone else for a while
-	if ( isdefined( self.pml_nofetch ) && gettime() < self.pml_nofetch )
-	{
-		return false;
 	}
 
 	self.pml_hold = false;
@@ -1783,11 +1828,12 @@ pml_fetch_bomb()
 	// jitters the bot and prevents Bot Warfare's stuck recovery (needs 3 s of uninterrupted walking) from firing.
 	target = b.curorigin + ( 0, 0, 5 );
 
-	if ( !isdefined( self.pml_fetchpos ) || distance( self.pml_fetchpos, target ) > 24 || !self HasScriptGoal() )
+	if ( !isdefined( self.pml_fetchpos ) || distance( self.pml_fetchpos, target ) > 24 )
 	{
 		self.pml_fetchpos = target;
 		self.pml_fetch_t = gettime();
-		self SetScriptGoal( target, 24 );
+		self.pml_fetch_direct = false;
+		self SetScriptGoal( target, 10 );
 	}
 	else if ( gettime() - self.pml_fetch_t > 35000 )
 	{
@@ -1796,6 +1842,15 @@ pml_fetch_bomb()
 		self ClearScriptGoal();
 		self BotBuiltinPrintConsole( "pml: " + self.name + " gives up fetching an unreachable bomb" );
 		return false;
+	}
+	else if ( !self HasScriptGoal() )
+	{
+		// the path walk ended (bad_path / goal) but the bomb is still not picked up: walk straight onto it with a
+		// small-radius script goal. Never run without a script goal: Bot Warfare then sends the bot to a random
+		// waypoint, overriding any direct botSetMoveTo. (A previous version cleared the goal once the bomb was
+		// within 200 units and the bot wandered off.)
+		self.pml_fetch_direct = true;
+		self SetScriptGoal( target, 10 );
 	}
 
 	return true;
@@ -1813,7 +1868,9 @@ pml_carrier( plan, site, rem )
 		commit = 9999;
 	}
 
-	if ( rem > commit )
+	// once committed the carrier finishes the plant: the estimate shrinks as the bot closes in, and re-checking it
+	// every tick sent carriers walking back and forth between the staging spot and the site
+	if ( rem > commit && !isdefined( self.pml_commit_t ) )
 	{
 		// the carrier travels with the team and stays behind the entries until it is time
 		self pml_stage( plan, site );
@@ -2272,32 +2329,23 @@ pml_do_plant( plan, site, rem )
 		self BotBuiltinPrintConsole( "pml: " + self.name + " commit rem=" + int( rem ) + " dist=" + int( distance2d( self.origin, site.curorigin ) ) + " deadline=" + plan.deadline + " eff=" + self pml_eff_deadline( plan ) );
 	}
 
-	self SetScriptGoal( ( site.curorigin[ 0 ], site.curorigin[ 1 ], site.curorigin[ 2 ] + 5 ), 30 );
-	self thread maps\mp\bots\_bot_script::bot_go_plant( site );
-
-	event = self waittill_any_return( "goal", "bad_path", "new_goal" );
-
-	if ( event != "new_goal" )
+	if ( !self pml_reach_site( site, true ) )
 	{
-		self ClearScriptGoal();
-	}
-
-	rem = self pml_timeleft();
-
-	if ( event != "goal" || level.bombplanted || !self istouching( site.trigger ) || self inLastStand() || site isInUse() )
-	{
-		if ( !level.bombplanted && ( !isdefined( self.pml_pfail_t ) || gettime() - self.pml_pfail_t > 4000 ) )
-		{
-			self.pml_pfail_t = gettime();
-			self BotBuiltinPrintConsole( "pml: " + self.name + " plant retry ev=" + event + " touch=" + self istouching( site.trigger ) + " inuse=" + site isInUse() + " d2=" + int( distance2d( self.origin, site.curorigin ) ) + " dz=" + int( self.origin[ 2 ] - site.curorigin[ 2 ] ) );
-		}
-
 		self.bot_lock_goal = false;
 		wait 0.5;
 		return;
 	}
 
-	// a human would not start planting into a fight unless the clock forces them to
+	rem = self pml_timeleft();
+
+	if ( level.bombplanted || self inLastStand() || site isInUse() )
+	{
+		self.bot_lock_goal = false;
+		wait 0.5;
+		return;
+	}
+
+	// a human would not start planting into a fight unless the clock forces it
 	if ( self HasThreat() && rem > 14 )
 	{
 		self.bot_lock_goal = false;
@@ -2308,12 +2356,7 @@ pml_do_plant( plan, site, rem )
 	self BotBuiltinPrintConsole( "pml: " + self.name + " PLANT start, round clock remaining " + int( rem ) + "s, travel " + int( ( gettime() - self.pml_commit_t ) / 1000 ) + "s" );
 
 	self maps\mp\bots\_bot_script::BotRandomStance();
-	self SetScriptGoal( self.origin, 32 );
-	self maps\mp\bots\_bot_script::bot_wait_stop_move();
-
-	waitTime = ( site.usetime / 1000 ) + 1.0;
-	self thread BotPressUse( waitTime );
-	wait waitTime;
+	self pml_press_use( site, true );
 
 	self ClearScriptGoal();
 	self.bot_lock_goal = false;
@@ -2324,8 +2367,104 @@ pml_do_plant( plan, site, rem )
 	}
 	else
 	{
-		self BotBuiltinPrintConsole( "pml: " + self.name + " PLANT failed touch=" + self istouching( site.trigger ) + " alive=" + isalive( self ) + " d2=" + int( distance2d( self.origin, site.curorigin ) ) + " dz=" + int( self.origin[ 2 ] - site.curorigin[ 2 ] ) + " stance=" + self getstance() );
+		self BotBuiltinPrintConsole( "pml: " + self.name + " PLANT failed touch=" + self istouching( site.trigger ) + " alive=" + isalive( self ) + " d2=" + int( distance2d( self.origin, site.curorigin ) ) + " weapon=" + self getcurrentweapon() + " stance=" + self getstance() );
 	}
+}
+
+/*
+	Walks to the bombsite trigger and returns true once the bot is inside it. The path goal is only the first try:
+	the centre of a site is often blocked by the bomb model or a crate, so when the path walk ends short (bad path)
+	the bot walks the last stretch straight in instead of retrying the same walk forever.
+*/
+pml_reach_site( site, planting )
+{
+	center = ( site.curorigin[ 0 ], site.curorigin[ 1 ], site.curorigin[ 2 ] + 5 );
+
+	if ( !self istouching( site.trigger ) )
+	{
+		self SetScriptGoal( center, 30 );
+
+		if ( planting )
+		{
+			self thread maps\mp\bots\_bot_script::bot_go_plant( site );
+		}
+		else
+		{
+			self thread maps\mp\bots\_bot_script::bot_go_defuse( site );
+		}
+
+		event = self waittill_any_return( "goal", "bad_path", "new_goal" );
+
+		if ( event == "new_goal" )
+		{
+			return false;
+		}
+
+		self ClearScriptGoal();
+	}
+
+	if ( level.bombplanted == planting )
+	{
+		return self istouching( site.trigger );
+	}
+
+	// walk the last stretch onto the trigger. Bot Warfare sends a bot with NO script goal to a random waypoint, which
+	// overrides any direct botSetMoveTo, so the walk is driven by a small-radius script goal instead
+	if ( !self istouching( site.trigger ) && distance2d( self.origin, site.curorigin ) < 400 )
+	{
+		self SetScriptGoal( site.curorigin + ( 0, 0, 5 ), 8 );
+
+		t0 = gettime();
+
+		while ( !self istouching( site.trigger ) && gettime() - t0 < 4500 && isalive( self ) && level.bombplanted != planting )
+		{
+			wait 0.1;
+
+			if ( !self HasScriptGoal() )
+			{
+				self SetScriptGoal( site.curorigin + ( 0, 0, 5 ), 8 );
+			}
+		}
+
+		self ClearScriptGoal();
+	}
+
+	return self istouching( site.trigger );
+}
+
+/*
+	Holds the use button for the whole plant/defuse. Bot Warfare's own use-button taps (gun pickup watcher, killcam)
+	must not cancel the hold (a single released frame resets the progress), so they are blocked while this runs, and
+	the press is renewed if the game does not register the bot as using the object.
+*/
+pml_press_use( site, planting )
+{
+	total = ( site.usetime / 1000 ) + 1.0;
+	self.pml_usebusy_until = gettime() + int( ( total + 2 ) * 1000 );
+	self maps\mp\bots\_bot_internal::botSetMoveTo( self.origin );
+	self SetScriptGoal( self.origin, 32 );
+	self maps\mp\bots\_bot_script::bot_wait_stop_move();
+
+	t = 0;
+	lastpress = -9;
+	self notify( "bot_use" );
+
+	while ( t < total && isalive( self ) && level.bombplanted != planting )
+	{
+		if ( t - lastpress >= 1.2 && ( t < 0.2 || !site isInUse() ) )
+		{
+			lastpress = t;
+			self thread BotPressUse( total - t + 0.5 );
+		}
+
+		self maps\mp\bots\_bot_internal::botSetMoveTo( self.origin );
+		wait 0.1;
+		t += 0.1;
+	}
+
+	self notify( "bot_use" );
+	self BotBuiltinBotAction( "-activate" );
+	self.pml_usebusy_until = undefined;
 }
 
 pml_postplant()
@@ -2719,19 +2858,16 @@ pml_do_defuse( site, bt )
 	self.pml_key = undefined;
 	self.bot_lock_goal = true;
 
-	self SetScriptGoal( ( site.curorigin[ 0 ], site.curorigin[ 1 ], site.curorigin[ 2 ] + 5 ), 30 );
-	self thread maps\mp\bots\_bot_script::bot_go_defuse( site );
-
-	event = self waittill_any_return( "goal", "bad_path", "new_goal" );
-
-	if ( event != "new_goal" )
+	if ( !self pml_reach_site( site, false ) )
 	{
-		self ClearScriptGoal();
+		self.bot_lock_goal = false;
+		wait 0.5;
+		return;
 	}
 
 	bt = pml_bombleft();
 
-	if ( event != "goal" || !level.bombplanted || !self istouching( site.trigger ) || self inLastStand() )
+	if ( !level.bombplanted || self inLastStand() )
 	{
 		self.bot_lock_goal = false;
 		wait 0.5;
@@ -2748,15 +2884,19 @@ pml_do_defuse( site, bt )
 	self BotBuiltinPrintConsole( "pml: " + self.name + " DEFUSE start, bomb remaining " + int( bt ) + "s" );
 
 	self maps\mp\bots\_bot_script::BotRandomStance();
-	self SetScriptGoal( self.origin, 32 );
-	self maps\mp\bots\_bot_script::bot_wait_stop_move();
-
-	waitTime = ( site.usetime / 1000 ) + 1.0;
-	self thread BotPressUse( waitTime );
-	wait waitTime;
+	self pml_press_use( site, false );
 
 	self ClearScriptGoal();
 	self.bot_lock_goal = false;
+
+	if ( !level.bombplanted && level.bombDefused )
+	{
+		self BotBuiltinPrintConsole( "pml: " + self.name + " DEFUSE done" );
+	}
+	else if ( level.bombplanted )
+	{
+		self BotBuiltinPrintConsole( "pml: " + self.name + " DEFUSE failed touch=" + self istouching( site.trigger ) + " alive=" + isalive( self ) + " d2=" + int( distance2d( self.origin, site.curorigin ) ) + " weapon=" + self getcurrentweapon() + " stance=" + self getstance() );
+	}
 }
 
 /* ---------------------------------------------------------------------------------------------

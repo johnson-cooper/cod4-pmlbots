@@ -94,3 +94,24 @@
   - Remaining stalls are 8-19 s hesitations that the watchdog clears; the recurring places are Carentan (around (1144,1570), (179,1713), (639,3200)), Crash (1715-1732, 445-459, 140), Citystreets (4526,-1100) and (2927,-280), Overgrown (-351,-3791). They are candidates for waypoint fixes (see NEXT_STEPS).
   - Not verified: anything a human would see on screen; behaviour with human players joining; whether the 26 bot names seen on mp_bog (rounds last about 15 s there because the bots kill each other quickly) hide a problem; grenade landing accuracy.
   - Plays: `scripts/analyze_plays.py` on the same logs shows every map using several plays of its own profile and plants happening across plays (29 plants in one batch, 25 started with 36 s or less on the clock). Per-play win rates were not measured.
+
+## T14 - Bomb handling (v1.1.1, 2026-12-28)
+
+Reported: bots sometimes plant and sometimes ignore the bomb, sometimes never pick it up, and a carrier sometimes stares at the site from afar and walks back and forth.
+
+Root causes found (from the logs, not from watching a screen):
+1. **Plant hold cancelled by Bot Warfare itself.** While a bot holds the use button on a bombsite its weapon is disabled, so Bot Warfare's gun-pickup watcher fired a use-tap every second; Promod resets the plant progress if the button is released for a single frame. Fix: the watcher is suspended while a plant/defuse hold runs, and the hold is re-pressed if the game does not register it. (Old logs: `PLANT failed touch=1 d2=35-59` in about half of the plant attempts.)
+2. **Back-and-forth carrier.** The "wait until the deadline" check was re-evaluated every tick against a walking-time estimate that shrank as the carrier approached, so it flipped between staging and planting. Fix: once the carrier commits it keeps going.
+3. **Bomb not picked up.** The goal was re-issued every tick (restarting the walk), only the nearest bot tried, and a bot that failed blocked everyone. Fix: one goal per bomb position, a failed bot no longer blocks others, 35 s give-up. A first version of the "walk straight onto the bomb" step cleared the path goal, which in Bot Warfare makes the bot wander to a random waypoint, so Crash still had no pickups in 9 rounds. Fix: the final approach keeps a small-radius script goal instead.
+
+Evidence (10 bots, ~13 min per map, real time, local server logs):
+| Run | Maps | Rounds | Bomb picked up | Plants started | Plant held to the end | Game `P_P` / `P_D` events |
+|---|---|---|---|---|---|---|
+| bomb1 (plant + carrier fixes, first fetch version) | Overgrown, Carentan, Backlot, Citystreets, Farm, Crash, Convoy | 64 | 38 | 26 | 18 (3 logged failures) | 18 planted / 4 defused |
+| bomb2 (final fetch fix) | Crash, Convoy, Overgrown | 28 | 27 | 15 | 11 (2 logged failures, both re-tried and planted) | 11 planted / 2 defused |
+
+- Before the fetch fix Crash had **0 pickups in 9 rounds** (about 20 "gives up fetching" lines); after it, 8 of 9 rounds and 0 give-ups.
+- Every `DEFUSE start` was followed by a `P_D` event about 8 s later, except when the defuser was killed.
+- Script errors 0 on all runs. Stuck events in bomb2: Crash 1, Convoy 0, Overgrown 4 (one 20 s LOOP at about (-673,-4684,-143), a new spot not seen in T13; not investigated).
+- Not verified: the other 18 maps were not re-run with the final bomb code; defender behaviour against human players; anything a human would see on screen. Rounds where no plant happens are often a carrier dying first, which is normal play.
+- Defenders only start a defuse once the bomb has about 8-24 s left (retake timing). That is deliberate, but it can look like ignoring the bomb.

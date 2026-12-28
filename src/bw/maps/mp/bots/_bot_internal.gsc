@@ -343,6 +343,12 @@ watchPickupGun()
 	{
 		wait 1;
 		
+		// pmlbots: a plant/defuse hold must not be interrupted (weapon is "none" while using an object)
+		if ( isdefined( self.pml_usebusy_until ) && gettime() < self.pml_usebusy_until )
+		{
+			continue;
+		}
+
 		if ( self usebuttonpressed() )
 		{
 			continue;
