@@ -18,7 +18,14 @@ $sets = [ordered]@{
 }
 foreach ($kv in (Get-Preset $Preset)) { $sets[$kv[0]] = $kv[1] }
 if ($Rotation) {
-    $sets['sv_maprotation'] = ('mp_backlot','mp_crash','mp_crossfire','mp_citystreets','mp_strike' | ForEach-Object { "gametype sd map $_" }) -join ' '
+    $pool = 'mp_backlot', 'mp_crash', 'mp_crossfire', 'mp_citystreets', 'mp_strike'
+    $sets['sv_maprotation'] = ($pool | ForEach-Object { "gametype sd map $_" }) -join ' '
+    # The engine keeps a "maps still to play" list. Starting with +map leaves it empty, so at match end it would restart from the
+    # first entry (replaying mp_backlot). Seed it with the maps AFTER the starting map so the first rotation goes to the next one.
+    $i = [Array]::IndexOf($pool, $Map)
+    if ($i -ge 0) { $rest = $pool[($i + 1)..($pool.Count - 1)] + $pool[0..($i - 1)] ; if ($i -eq 0) { $rest = $pool[1..($pool.Count - 1)] }; if ($i -eq ($pool.Count - 1)) { $rest = $pool[0..($pool.Count - 2)] } }
+    else { $rest = $pool }
+    $sets['sv_maprotationcurrent'] = ($rest | ForEach-Object { "gametype sd map $_" }) -join ' '
 }
 $argList = ($sets.GetEnumerator() | ForEach-Object { '+set {0} "{1}"' -f $_.Key, $_.Value }) -join ' '
 $argList += " +map $Map"
