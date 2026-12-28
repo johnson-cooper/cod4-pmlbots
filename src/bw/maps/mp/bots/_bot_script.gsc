@@ -341,7 +341,7 @@ classWatch()
 		if ( !isdefined( self.pers[ "class" ] ) )
 		{
 			wait 0.5 + randomfloat( 1.0 );
-			cls = self pml_pick_class();
+			cls = self pml_pick_class( false, undefined );
 
 			if ( cls != "" )
 			{
@@ -354,6 +354,10 @@ classWatch()
 			}
 		}
 
+		// pmlbots: rotate classes every few rounds (pml_class_rotate, default 2) so a human can take a class
+		// the bots were holding. The change is sent during the last round of a block and applies next round.
+		self pml_rotate_class();
+
 		wait 1;
 	}
 }
@@ -361,9 +365,55 @@ classWatch()
 /*
 	Picks a team-aware legal Promod class (see _pml_sd.gsc).
 */
-pml_pick_class()
+pml_pick_class( upcoming, avoid )
 {
-	return self maps\mp\bots\_pml_sd::pml_pick_team_class();
+	return self maps\mp\bots\_pml_sd::pml_pick_team_class( upcoming, avoid );
+}
+
+/*
+	Re-picks a different class at a random moment in the last round of a rotation block.
+*/
+pml_rotate_class()
+{
+	rot = maps\mp\bots\_pml_sd::pml_rotate_rounds();
+
+	if ( rot <= 0 || !isdefined( self.pers[ "class" ] ) || level.inprematchperiod || level.gameended )
+	{
+		return;
+	}
+
+	rp = maps\mp\bots\_pml_sd::pml_rounds_played();
+
+	if ( ( rp + 1 ) % rot != 0 || ( isdefined( self.pml_rot_rp ) && self.pml_rot_rp == rp ) )
+	{
+		return;
+	}
+
+	if ( !isdefined( self.pml_rot_at ) || self.pml_rot_at_rp != rp )
+	{
+		self.pml_rot_at_rp = rp;
+		self.pml_rot_at = 6 + randomint( 25 );
+	}
+
+	if ( maps\mp\gametypes\_globallogic::gettimepassed() / 1000 < self.pml_rot_at )
+	{
+		return;
+	}
+
+	self.pml_rot_rp = rp;
+	cls = self pml_pick_class( true, self.pers[ "class" ] );
+
+	if ( cls == "" || cls == self.pers[ "class" ] )
+	{
+		return;
+	}
+
+	self notify( "menuresponse", game[ "menu_changeclass_" + self.pers[ "team" ] ], cls );
+	wait 0.2;
+	self notify( "menuresponse", game[ "menu_changeclass_" + self.pers[ "team" ] ], "loadout_grenade:" + maps\mp\bots\_pml_sd::pml_grenade_for_class( cls ) );
+	wait 0.2;
+	self notify( "menuresponse", game[ "menu_changeclass" ], "go" );
+	self BotBuiltinPrintConsole( "pml: " + self.name + " rotates class to " + cls + " for next round" );
 }
 
 /*

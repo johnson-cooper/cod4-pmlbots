@@ -40,9 +40,25 @@ pml_by( lv, a, b, c, d, e )
 
 pml_level_for_team()
 {
-	lv = getdvarint( "pml_difficulty" );
+	lv = 4;
 
-	if ( lv < 1 )
+	if ( getdvar( "pml_difficulty" ) != "" )
+	{
+		lv = getdvarint( "pml_difficulty" );
+	}
+
+	// 0 = mixed lobby: every bot gets its own persistent level between Club and Elite
+	if ( lv == 0 )
+	{
+		if ( !isdefined( self.pml_mixlv ) )
+		{
+			self.pml_mixlv = pml_by( randomint( 4 ), 2, 3, 4, 5 );
+		}
+
+		return self.pml_mixlv;
+	}
+
+	if ( lv < 0 )
 	{
 		lv = 4;
 	}

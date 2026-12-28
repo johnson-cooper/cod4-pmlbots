@@ -404,11 +404,8 @@ fixGamemodes()
 	{
 		if ( isdefined( level.bombzones ) && level.gametype == "sd" )
 		{
-			for ( i = 0; i < level.bombzones.size; i++ )
-			{
-				level.bombzones[ i ].onuse = ::onUsePlantObjectFix;
-			}
-			
+			// pmlbots: do NOT replace Promod's plant/explode handling (BW's copy is stock CoD4 and calls exploder(),
+			// which Promod removed). The bots build their own defuse-object proxy in _pml_sd::pml_watch_plant.
 			break;
 		}
 		

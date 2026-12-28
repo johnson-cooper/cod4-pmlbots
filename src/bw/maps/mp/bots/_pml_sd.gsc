@@ -530,6 +530,28 @@ pml_watch_plant()
 
 	level.pml_plan.planttime = gettime();
 
+	// Stand-in for Promod's (private) defuse use-object: where the bomb is, its trigger, defuse time, in-use flag.
+	proxy = spawnstruct();
+	proxy.curorigin = level.sdbombmodel.origin;
+	proxy.usetime = level.defusetime * 1000;
+	proxy.inuse = false;
+	proxy.trigger = undefined;
+	bestd = 99999;
+
+	for ( i = 0; i < level.bombzones.size; i++ )
+	{
+		z = level.bombzones[ i ];
+
+		if ( isdefined( z.bombdefusetrig ) && distance( z.bombdefusetrig.origin, proxy.curorigin ) < bestd )
+		{
+			bestd = distance( z.bombdefusetrig.origin, proxy.curorigin );
+			proxy.trigger = z.bombdefusetrig;
+		}
+	}
+
+	level.defuseobject = proxy;
+	level thread pml_track_defuse( proxy );
+
 	if ( isdefined( level.defuseobject ) )
 	{
 		for ( i = 0; i < level.bombzones.size; i++ )
@@ -544,6 +566,30 @@ pml_watch_plant()
 	rem = maps\mp\gametypes\_globallogic::gettimeremaining() / 1000;
 	println( "pml: bomb planted" );
 	logprint( "BWDBG;pml: bomb planted, round clock remaining at pause " + rem + "s\n" );
+}
+
+/* Keeps proxy.inuse true while a defender is holding the defuse button next to the bomb. */
+pml_track_defuse( proxy )
+{
+	level endon( "game_ended" );
+	level endon( "bomb_defused" );
+
+	for ( ;; )
+	{
+		proxy.inuse = false;
+
+		for ( i = 0; i < level.players.size; i++ )
+		{
+			p = level.players[ i ];
+
+			if ( isdefined( p ) && isalive( p ) && isdefined( p.isdefusing ) && p.isdefusing && distance( p.origin, proxy.curorigin ) < 250 )
+			{
+				proxy.inuse = true;
+			}
+		}
+
+		wait 0.1;
+	}
 }
 
 /* Seconds left on the round clock. */
@@ -1417,7 +1463,7 @@ pml_do_defuse( site, bt )
 	Team-aware class pick that honours Promod's own limits (verifyClassChoice) and aims for the
 	default roster: 2 assault, 2 specops, 1 sniper.
 */
-pml_pick_team_class()
+pml_pick_team_class( upcoming, avoid )
 {
 	counts = [];
 	counts[ "assault" ] = 0;
@@ -1452,6 +1498,15 @@ pml_pick_team_class()
 	target[ "specops" ] = 2;
 	target[ "sniper" ] = 1;
 
+	// With a human on the team, bots leave one limited slot open (alternating sniper / second specops
+	// each rotation block) so the human can switch to a class the bots would otherwise hold.
+	reserved = self pml_reserved_class( upcoming );
+
+	if ( reserved != "" )
+	{
+		target[ reserved ]--;
+	}
+
 	// fill the biggest shortfall first; ties go to the earlier role
 	best = "";
 	bestgap = 0;
@@ -1460,6 +1515,11 @@ pml_pick_team_class()
 	{
 		c = want[ i ];
 		gap = target[ c ] - counts[ c ];
+
+		if ( isdefined( avoid ) && c == avoid )
+		{
+			continue;
+		}
 
 		if ( gap > bestgap && self maps\mp\gametypes\_promod::verifyClassChoice( self.pers[ "team" ], c ) )
 		{
@@ -1495,3 +1555,80 @@ pml_grenade_for_class( cls )
 
 	return "flash_grenade";
 }
+
+/* Rotation block (rounds) after which bots re-pick classes; 0 disables. */
+pml_rotate_rounds()
+{
+	if ( getdvar( "pml_class_rotate" ) == "" )
+	{
+		return 2;
+	}
+
+	return getdvarint( "pml_class_rotate" );
+}
+
+pml_rounds_played()
+{
+	if ( !isdefined( game[ "roundsplayed" ] ) )
+	{
+		return 0;
+	}
+
+	return game[ "roundsplayed" ];
+}
+
+/* Class the bots keep free for human teammates this rotation block ("" = none). */
+pml_reserved_class( upcoming )
+{
+	if ( getdvar( "pml_reserve_for_humans" ) != "" && !getdvarint( "pml_reserve_for_humans" ) )
+	{
+		return "";
+	}
+
+	humans = 0;
+
+	for ( i = 0; i < level.players.size; i++ )
+	{
+		p = level.players[ i ];
+
+		if ( !isdefined( p ) || p.team != self.pers[ "team" ] || isdefined( p.pers[ "isBot" ] ) )
+		{
+			continue;
+		}
+
+		humans++;
+
+		if ( isdefined( p.pers[ "class" ] ) && ( p.pers[ "class" ] == "sniper" || p.pers[ "class" ] == "specops" || p.pers[ "class" ] == "demolitions" ) )
+		{
+			return "";
+		}
+	}
+
+	if ( humans == 0 )
+	{
+		return "";
+	}
+
+	rot = pml_rotate_rounds();
+	rp = pml_rounds_played();
+
+	if ( upcoming )
+	{
+		rp++;
+	}
+
+	epoch = 0;
+
+	if ( rot > 0 )
+	{
+		epoch = int( rp / rot );
+	}
+
+	if ( epoch % 2 == 0 )
+	{
+		return "sniper";
+	}
+
+	return "specops";
+}
+
