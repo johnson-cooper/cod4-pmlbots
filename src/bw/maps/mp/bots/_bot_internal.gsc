@@ -768,7 +768,10 @@ stance_loop()
 		toStance = "crouch";
 	}
 	
-	if ( toStance == "stand" && randomint( 100 ) <= self.bot_pers.behavior.crouch )
+	// pmlbots: players travel upright and sprint; they only crouch to hold or fight.
+	travelling = isdefined( self.bot.script_goal ) && !isdefined( self.bot.target ) && distancesquared( self.origin, self.bot.script_goal ) > 300 * 300;
+	
+	if ( toStance == "stand" && !travelling && randomint( 100 ) <= self.bot_pers.behavior.crouch )
 	{
 		toStance = "crouch";
 	}
@@ -809,6 +812,11 @@ stance_loop()
 	if ( isdefined( self.bot.script_goal ) && distancesquared( self.origin, self.bot.script_goal ) > 256 * 256 )
 	{
 		chance *= 2;
+	}
+	
+	if ( travelling )
+	{
+		chance = 100;
 	}
 	
 	if ( toStance != "stand" || self.bot.isreloading || self.bot.issprinting || self.bot.isfraggingafter || self.bot.issmokingafter )
@@ -1060,7 +1068,11 @@ createTargetObj( ent, theTime )
 */
 updateAimOffset( obj )
 {
-	if ( !isdefined( obj.aim_offset_base ) )
+	theTime = gettime();
+	
+	// pmlbots: humans never track perfectly. The error shrinks as the target is held, but a residual
+	// stays and is re-rolled every 0.3-0.7 s so moving targets are tracked with wobble, not locked on.
+	if ( !isdefined( obj.aim_offset_base ) || ( isdefined( obj.aim_reroll ) && theTime > obj.aim_reroll ) )
 	{
 		diffAimAmount = self.bot_pers.skill.aim_offset_amount;
 		
@@ -1074,6 +1086,8 @@ updateAimOffset( obj )
 		{
 			obj.aim_offset_base = ( 0, 0, 0 );
 		}
+		
+		obj.aim_reroll = theTime + 300 + randomint( 400 );
 	}
 	
 	aimDiffTime = self.bot_pers.skill.aim_offset_time * 1000;
@@ -1086,6 +1100,18 @@ updateAimOffset( obj )
 	else
 	{
 		offsetScalar = 1 - objCreatedFor / aimDiffTime;
+	}
+	
+	resid = 0;
+	
+	if ( isdefined( self.pml_resid ) )
+	{
+		resid = self.pml_resid;
+	}
+	
+	if ( offsetScalar < resid )
+	{
+		offsetScalar = resid;
 	}
 	
 	obj.aim_offset = obj.aim_offset_base * offsetScalar;

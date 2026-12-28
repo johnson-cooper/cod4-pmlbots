@@ -407,6 +407,14 @@ difficulty()
 	
 	for ( ;; )
 	{
+		// pmlbots: named difficulty profiles (Rookie..Elite) replace the stock 1-7 skill table
+		if ( !getdvarint( "pml_legacy_skill" ) )
+		{
+			self maps\mp\bots\_pml_skill::pml_apply_profile();
+			wait 5;
+			continue;
+		}
+		
 		if ( getdvarint( "bots_skill" ) != 9 )
 		{
 			switch ( self.bot_pers.skill.base )

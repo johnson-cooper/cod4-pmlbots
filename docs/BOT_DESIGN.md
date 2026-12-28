@@ -22,5 +22,14 @@ Module: `src/bw/maps/mp/bots/_pml_sd.gsc` (replaces BW `bot_sd_attackers/defende
 ## Leash
 `_bot_internal.walk_loop`: a bot with `pml_hold` set that is >450 units from its goal returns to the goal instead of chasing a target across the map.
 
+## Difficulty (src/.../_pml_skill.gsc)
+`pml_difficulty` 1 Rookie, 2 Club, 3 Scrim, 4 Veteran (default), 5 Elite; `pml_difficulty_allies/axis` override per team; `pml_legacy_skill 1` restores stock BW skill. Levels change aim_time, reaction (init/react), aim error amount and residual tracking wobble, target memory, view cone, range and target bones. Per-bot persistent jitter on timings (0.85-1.20) and aim error (0.80-1.25). No hidden info at any level. All values are tuned guesses, not measured human data.
+
+## Playbook integration (COD4_PROMOD_COMPETITIVE_PLAYBOOK.md, user supplied)
+Used: role slots E1/E2/R1/R2/S from classes, staggered openings, trade buddy spacing, tempo variants (default/delay/fake), site conditioning, numerical-advantage/deficit tempo, post-plant spread, no hunting after plant, retake with single defuser, defuse-after-wipe, belief-style team intel (sightings only, aged), opponent tendency stacking, learned stop-nades from observed early contacts, anti-bot checklist items (staggering, jitter). NOT implemented: map-specific lineups/wallbangs/routes (playbook has no coordinates; must be captured in-engine), strafe-jump routes, lurk role, comms/callouts, per-personality archetypes.
+
+## Movement
+`stance_loop`: bots with a far script goal and no target stand and sprint instead of random crouching.
+
 ## Known gaps
 No per-map playbooks (no verified data), no trade-awareness/comms, aim lethality not tuned to difficulty profiles, `[BOT]` naming, bot fill logic around humans.

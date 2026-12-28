@@ -194,7 +194,7 @@ init()
 	
 	if ( getdvar( "bots_play_jumpdrop" ) == "" ) // bots jump and dropshot
 	{
-		setdvar( "bots_play_jumpdrop", true );
+		setdvar( "bots_play_jumpdrop", false );
 	}
 	
 	if ( getdvar( "bots_play_target_other" ) == "" ) // bot target non play ents (vehicles)

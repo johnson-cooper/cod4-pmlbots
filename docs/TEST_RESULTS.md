@@ -35,3 +35,11 @@
   - Defaults `bots_play_camp/killstreak/target_other` now false.
   - UNVERIFIED: human-visible behaviour (user has not watched this build yet), friendly-flash incidents, how often bots get stuck, other maps.
   - Observation: at `bots_skill 0` (random) rounds usually end by elimination before any plant (bots land many headshots); lethality/aim tuning is still open.
+
+- T11 (difficulty profiles + playbook tactics; server-side logs only; 10 bots; backlot; scripts `analyze_log.py`, `team_kills.py`):
+  - Movement: before, carrier covered ~900 units in 12-17 s (~70 u/s, random crouch-walking in `stance_loop`). After forcing upright+sprint when travelling with a far goal and no target: sampled speeds 180-290 u/s. Plant timing then matched target: planted at clock 22.4 s (deadline 23), 31.2 s (deadline 29, advantage-adjusted 38).
+  - Veteran vs Veteran (pml_difficulty 4): 6-8 rounds per 10 min run, ~5-6 kills/round, headshots 19-25 %, first kill median 15-18 s, plants in ~2 of 7 rounds (most rounds end by elimination before the plant window).
+  - Skill separation (allies vs axis, same code otherwise): Elite vs Rookie 35 : 5 kills (8 rounds); Elite vs Veteran 27 : 16 kills (7 rounds), Elite HS ~50 %.
+  - Learned stop-nades fire (7-10 per run, logged `stop-nade at learned spot`); impact/kill effect NOT verified.
+  - Sample sizes are small (6-8 rounds). Not statistically strong; human feel unverified.
+  - Open: Rookie probably too weak, Elite headshot rate high, M40A3 early picks strong, grenade landing unverified.
