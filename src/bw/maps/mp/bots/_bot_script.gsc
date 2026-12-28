@@ -347,6 +347,8 @@ classWatch()
 			{
 				self notify( "menuresponse", game[ "menu_changeclass_" + self.pers[ "team" ] ], cls );
 				wait 0.2;
+				self notify( "menuresponse", game[ "menu_changeclass_" + self.pers[ "team" ] ], "loadout_grenade:" + maps\mp\bots\_pml_sd::pml_grenade_for_class( cls ) );
+				wait 0.2;
 				self notify( "menuresponse", game[ "menu_changeclass" ], "go" );
 				self BotBuiltinPrintConsole( "pml: " + self.name + " class " + cls + " team " + self.pers[ "team" ] );
 			}
@@ -357,26 +359,11 @@ classWatch()
 }
 
 /*
-	Picks the first legal Promod class from a role-ordered preference list.
+	Picks a team-aware legal Promod class (see _pml_sd.gsc).
 */
 pml_pick_class()
 {
-	prefs = [];
-	prefs[ prefs.size ] = "assault";
-	prefs[ prefs.size ] = "specops";
-	prefs[ prefs.size ] = "sniper";
-	prefs[ prefs.size ] = "assault";
-	prefs[ prefs.size ] = "specops";
-
-	for ( i = 0; i < prefs.size; i++ )
-	{
-		if ( self maps\mp\gametypes\_promod::verifyClassChoice( self.pers[ "team" ], prefs[ i ] ) )
-		{
-			return prefs[ i ];
-		}
-	}
-
-	return "";
+	return self maps\mp\bots\_pml_sd::pml_pick_team_class();
 }
 
 /*
@@ -1216,8 +1203,8 @@ start_bot_threads()
 		
 		self thread bot_sab();
 		
-		self thread bot_sd_defenders();
-		self thread bot_sd_attackers();
+		// pmlbots: round-aware Promod S&D brain replaces stock bot_sd_defenders/attackers
+		self thread maps\mp\bots\_pml_sd::pml_sd_think();
 	}
 }
 

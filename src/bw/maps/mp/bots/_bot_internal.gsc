@@ -2189,7 +2189,10 @@ walk_loop()
 	
 	isScriptGoal = false;
 	
-	if ( isdefined( self.bot.script_goal ) && !hasTarget )
+	// pmlbots: bots holding a position fight from it and fall back instead of chasing across the map
+	leash = hasTarget && isdefined( self.pml_hold ) && self.pml_hold && isdefined( self.bot.script_goal ) && distancesquared( self.origin, self.bot.script_goal ) > 450 * 450;
+	
+	if ( isdefined( self.bot.script_goal ) && ( !hasTarget || leash ) )
 	{
 		goal = self.bot.script_goal;
 		dist = self.bot.script_goal_dist;

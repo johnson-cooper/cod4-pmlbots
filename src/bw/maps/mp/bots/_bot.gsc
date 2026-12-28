@@ -189,7 +189,7 @@ init()
 	
 	if ( getdvar( "bots_play_camp" ) == "" ) // bots camp and follow
 	{
-		setdvar( "bots_play_camp", true );
+		setdvar( "bots_play_camp", false );
 	}
 	
 	if ( getdvar( "bots_play_jumpdrop" ) == "" ) // bots jump and dropshot
@@ -199,12 +199,12 @@ init()
 	
 	if ( getdvar( "bots_play_target_other" ) == "" ) // bot target non play ents (vehicles)
 	{
-		setdvar( "bots_play_target_other", true );
+		setdvar( "bots_play_target_other", false );
 	}
 	
 	if ( getdvar( "bots_play_killstreak" ) == "" ) // bot use killstreaks
 	{
-		setdvar( "bots_play_killstreak", true );
+		setdvar( "bots_play_killstreak", false );
 	}
 	
 	if ( getdvar( "bots_play_ads" ) == "" ) // bot ads
