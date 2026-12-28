@@ -5,7 +5,7 @@ Branch: `elephantfish` (worktree of promodcod4xbots). Spec: `../PROMOD_COMPETITI
 
 ## Milestone status
 - M0 (baselines): MOSTLY DONE. Server + unmodified Promod 2.20 EU baseline verified loading on mp_backlot/sd. Standalone unmodified Bot Warfare baseline NOT run (see blocker: needs CoD4x patch zone). Rules/collision matrix not yet written.
-- M1: IN PROGRESS. Integrated `pmlbots` stages, compiles, loads; 3 bots join (`bota/botb/botc`) under Promod. Bots do NOT yet pick team/class or spawn (no K;/spawn events observed); names lack `[BOT]` prefix; stock rank/class patches still active.
+- M1: IN PROGRESS (bots now pick Promod team+class via menu path and fight; see TEST_RESULTS T5). Integrated `pmlbots` stages, compiles, loads; 3 bots join (`bota/botb/botc`) under Promod. Bots do NOT yet pick team/class or spawn (no K;/spawn events observed); names lack `[BOT]` prefix; stock rank/class patches still active.
 - M2..M5: NOT STARTED.
 
 ## Reference checkouts (read-only, `refs/`, git-ignored; shallow clones)

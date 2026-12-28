@@ -2,3 +2,4 @@ refs/
 build/
 server/
 *.log
+client/

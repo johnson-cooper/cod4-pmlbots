@@ -14,4 +14,10 @@ if($WithPromodSource){ foreach($d in 'maps','promod'){ Copy-Item "$root\refs\pro
 foreach($d in 'maps','scripts','scriptdata'){ Copy-Item "$root\src\bw\$d" $stage -Recurse -Force }
 Copy-Item "$root\src\overlay\*" $stage -Recurse -Force
 "staged $stage"
-if($Deploy){ $dst="$root\server\run\mods\pmlbots"; if(Test-Path $dst){Remove-Item $dst -Recurse -Force}; Copy-Item $stage $dst -Recurse; "deployed $dst" }
+if($Deploy){
+  if(Get-Process cod4x18_dedrun -ea 0){ throw 'Stop the server first (taskkill /F /IM cod4x18_dedrun.exe)' }
+  $dst="$root\server\run\mods\pmlbots"
+  robocopy $stage $dst /MIR /XF qconsole.log games_mp.log /NFL /NDL /NJH /NJS /np | Out-Null
+  if($LASTEXITCODE -ge 8){ throw "robocopy failed $LASTEXITCODE" }
+  "deployed $dst"
+}

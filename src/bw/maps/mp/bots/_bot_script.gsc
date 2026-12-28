@@ -9,15 +9,9 @@
 added()
 {
 	self endon( "disconnect" );
-	
-	rankxp = self bot_get_rank();
-	self setstat( int( tablelookup( "mp/playerStatsTable.csv", 1, "rankxp", 0 ) ), rankxp );
-	
-	self setstat( int( tablelookup( "mp/playerStatsTable.csv", 1, "plevel", 0 ) ), self bot_get_prestige() );
-	
+
+	// pmlbots: no stat/rank/custom-class generation; Promod grants loadouts from its own class system.
 	self set_diff();
-	
-	self set_class( rankxp );
 }
 
 /*
@@ -335,43 +329,54 @@ chooseRandomClass()
 classWatch()
 {
 	self endon( "disconnect" );
-	
+
+	// pmlbots: choose a class through Promod's real menu path (verifyClassChoice enforces class limits).
 	for ( ;; )
 	{
-		while ( !isdefined( self.team ) || !allowClassChoice() )
+		while ( !isdefined( self.pers[ "team" ] ) || ( self.pers[ "team" ] != "allies" && self.pers[ "team" ] != "axis" ) )
 		{
-			wait .25;
+			wait 0.25;
 		}
-		
-		wait 0.5;
-		
-		if ( !maps\mp\gametypes\_globallogic::isvalidclass( self.class ) || !isdefined( self.bot_change_class ) )
+
+		if ( !isdefined( self.pers[ "class" ] ) )
 		{
-			// mod warfare shtuff
-			if ( isdefined( level.serverdvars ) )
+			wait 0.5 + randomfloat( 1.0 );
+			cls = self pml_pick_class();
+
+			if ( cls != "" )
 			{
-				a = [];
-				a[ a.size ] = "assault";
-				a[ a.size ] = "specops";
-				a[ a.size ] = "heavygunner";
-				a[ a.size ] = "demolitions";
-				a[ a.size ] = "sniper";
-				
-				self notify( "menuresponse", game[ "menu_changeclass_" + self.team ], random( a ) );
-				
-				wait 0.5;
+				self notify( "menuresponse", game[ "menu_changeclass_" + self.pers[ "team" ] ], cls );
+				wait 0.2;
+				self notify( "menuresponse", game[ "menu_changeclass" ], "go" );
+				self BotBuiltinPrintConsole( "pml: " + self.name + " class " + cls + " team " + self.pers[ "team" ] );
 			}
-			
-			self notify( "menuresponse", game[ "menu_changeclass" ], self chooseRandomClass() );
 		}
-		
-		self.bot_change_class = true;
-		
-		while ( isdefined( self.team ) && maps\mp\gametypes\_globallogic::isvalidclass( self.class ) && isdefined( self.bot_change_class ) )
+
+		wait 1;
+	}
+}
+
+/*
+	Picks the first legal Promod class from a role-ordered preference list.
+*/
+pml_pick_class()
+{
+	prefs = [];
+	prefs[ prefs.size ] = "assault";
+	prefs[ prefs.size ] = "specops";
+	prefs[ prefs.size ] = "sniper";
+	prefs[ prefs.size ] = "assault";
+	prefs[ prefs.size ] = "specops";
+
+	for ( i = 0; i < prefs.size; i++ )
+	{
+		if ( self maps\mp\gametypes\_promod::verifyClassChoice( self.pers[ "team" ], prefs[ i ] ) )
 		{
-			wait .5;
+			return prefs[ i ];
 		}
 	}
+
+	return "";
 }
 
 /*
@@ -380,25 +385,29 @@ classWatch()
 teamWatch()
 {
 	self endon( "disconnect" );
-	
+
 	for ( ;; )
 	{
-		while ( !isdefined( self.team ) || !allowTeamChoice() )
+		while ( !isdefined( self.pers[ "team" ] ) )
 		{
-			wait .25;
+			wait 0.25;
 		}
-		
-		wait 0.1;
-		
-		if ( self.team != "axis" && self.team != "allies" )
+
+		wait 0.5;
+
+		if ( self.pers[ "team" ] != "axis" && self.pers[ "team" ] != "allies" )
 		{
-			self notify( "menuresponse", game[ "menu_team" ], getdvar( "bots_team" ) );
+			resp = getdvar( "bots_team" );
+
+			if ( resp != "allies" && resp != "axis" )
+			{
+				resp = "autoassign";
+			}
+
+			self notify( "menuresponse", game[ "menu_team" ], resp );
 		}
-		
-		while ( isdefined( self.team ) )
-		{
-			wait .5;
-		}
+
+		wait 2;
 	}
 }
 
