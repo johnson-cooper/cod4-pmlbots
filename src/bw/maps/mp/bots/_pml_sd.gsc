@@ -728,9 +728,13 @@ pml_learn_blocked_link()
 
 	pml_cut_link( a, b );
 
-	if ( !pml_reachable( a, b ) )
+	// a stall is often just a fight or a crowd, so only cut a link that has a short alternative. Cutting the only short
+	// way (e.g. the stairs up to a bombsite) sent every carrier on a long detour or made the site unreachable
+	hops = pml_hops( a, b, 8 );
+
+	if ( hops < 0 )
 	{
-		// would split the graph: put it back
+		// no short alternative (or it would split the graph): put it back
 		level.waypoints[ a ].children[ level.waypoints[ a ].children.size ] = b;
 		level.waypoints[ b ].children[ level.waypoints[ b ].children.size ] = a;
 		return;
@@ -838,6 +842,82 @@ pml_cut_link( a, b )
 
 	level.waypoints[ a ].children = na;
 	level.waypoints[ b ].children = nb;
+}
+
+/* Breadth-first: number of links needed to get from a to b, or -1 if it takes more than maxhops. */
+pml_hops( a, b, maxhops )
+{
+	depth = [];
+	queue = [];
+	queue[ 0 ] = a;
+	depth[ a ] = 0;
+	head = 0;
+
+	while ( head < queue.size )
+	{
+		cur = queue[ head ];
+		head++;
+
+		if ( cur == b )
+		{
+			return depth[ cur ];
+		}
+
+		if ( depth[ cur ] >= maxhops )
+		{
+			continue;
+		}
+
+		ch = level.waypoints[ cur ].children;
+
+		for ( i = 0; i < ch.size; i++ )
+		{
+			if ( !isdefined( depth[ ch[ i ] ] ) )
+			{
+				depth[ ch[ i ] ] = depth[ cur ] + 1;
+				queue[ queue.size ] = ch[ i ];
+			}
+		}
+	}
+
+	return -1;
+}
+
+/* Walking distance along the waypoint graph from the bot to a point (cached for 2 s; falls back to a straight-line guess). */
+pml_path_dist( goal )
+{
+	if ( isdefined( self.pml_pd_t ) && gettime() - self.pml_pd_t < 2000 && isdefined( self.pml_pd ) )
+	{
+		return self.pml_pd;
+	}
+
+	d = distance2d( self.origin, goal ) * 1.4;
+	path = maps\mp\bots\_bot_utility::AStarSearch( self.origin, goal, undefined, false );
+
+	if ( isdefined( path ) && path.size > 0 )
+	{
+		last = path.size - 1;
+		d = distance( self.origin, level.waypoints[ path[ last ] ].origin );
+
+		for ( i = last; i > 0; i-- )
+		{
+			d += distance( level.waypoints[ path[ i ] ].origin, level.waypoints[ path[ i - 1 ] ].origin );
+		}
+
+		d += distance( level.waypoints[ path[ 0 ] ].origin, goal );
+	}
+
+	self.pml_pd_end = -1;
+
+	if ( isdefined( path ) && path.size > 0 )
+	{
+		self.pml_pd_end = path[ 0 ];
+	}
+
+	self.pml_pd = d;
+	self.pml_pd_t = gettime();
+
+	return d;
 }
 
 /* Breadth-first: can b still be reached from a? */
@@ -1833,7 +1913,7 @@ pml_fetch_bomb()
 		self.pml_fetchpos = target;
 		self.pml_fetch_t = gettime();
 		self.pml_fetch_direct = false;
-		self SetScriptGoal( target, 10 );
+		self SetScriptGoal( pml_goal_point( target ), 10 );
 	}
 	else if ( gettime() - self.pml_fetch_t > 35000 )
 	{
@@ -1850,7 +1930,7 @@ pml_fetch_bomb()
 		// waypoint, overriding any direct botSetMoveTo. (A previous version cleared the goal once the bomb was
 		// within 200 units and the bot wandered off.)
 		self.pml_fetch_direct = true;
-		self SetScriptGoal( target, 10 );
+		self SetScriptGoal( pml_goal_point( target ), 8 );
 	}
 
 	return true;
@@ -1859,7 +1939,15 @@ pml_fetch_bomb()
 pml_carrier( plan, site, rem )
 {
 	dist = distance2d( self.origin, site.curorigin );
-	eta = ( dist / 170 ) * 1.3 + 1;
+	// walking time along the real route (on Crash/Crossfire/Citystreets it is 40-80% longer than the straight line)
+	gp = site.curorigin;
+
+	if ( isdefined( site.pml_goalpt ) )
+	{
+		gp = site.pml_goalpt;
+	}
+
+	eta = self pml_path_dist( gp ) / 185 + 1.5;
 	enemies = self pml_enemies_alive();
 	commit = self pml_eff_deadline( plan ) + 5 + eta + 1;
 
@@ -2326,7 +2414,7 @@ pml_do_plant( plan, site, rem )
 	if ( !isdefined( self.pml_commit_t ) )
 	{
 		self.pml_commit_t = gettime();
-		self BotBuiltinPrintConsole( "pml: " + self.name + " commit rem=" + int( rem ) + " dist=" + int( distance2d( self.origin, site.curorigin ) ) + " deadline=" + plan.deadline + " eff=" + self pml_eff_deadline( plan ) );
+		self BotBuiltinPrintConsole( "pml: " + self.name + " commit rem=" + int( rem ) + " dist=" + int( distance2d( self.origin, site.curorigin ) ) + " deadline=" + plan.deadline + " eff=" + self pml_eff_deadline( plan ) + " goalwp=" + self.pml_pd_end );
 	}
 
 	if ( !self pml_reach_site( site, true ) )
@@ -2376,13 +2464,77 @@ pml_do_plant( plan, site, rem )
 	the centre of a site is often blocked by the bomb model or a crate, so when the path walk ends short (bad path)
 	the bot walks the last stretch straight in instead of retrying the same walk forever.
 */
+/*
+	Bot Warfare's A* ends its path at the waypoint nearest to the goal, and falls back to "nearest waypoint with sight"
+	(searching the WHOLE map) when that waypoint cannot see the goal point. A bombsite centre often fails that sight check by a few
+	units, so a carrier was sent to a waypoint ~1800 units away (Crash site A), walked there, turned around and repeated.
+	This returns a point at or near pos whose nearest waypoint is on the same level and can see it, so the path ends where we expect.
+*/
+pml_goal_point( pos )
+{
+	best = -1;
+	bd = 99999999;
+
+	for ( i = 0; i < level.waypoints.size; i++ )
+	{
+		o = level.waypoints[ i ].origin;
+
+		if ( abs( o[ 2 ] - pos[ 2 ] ) > 90 )
+		{
+			continue;
+		}
+
+		d = distance( o, pos );
+
+		if ( d < bd )
+		{
+			bd = d;
+			best = i;
+		}
+	}
+
+	if ( best < 0 )
+	{
+		best = maps\mp\bots\_bot_utility::getNearestWaypoint( pos );
+	}
+
+	if ( !isdefined( best ) || best < 0 )
+	{
+		return pos;
+	}
+
+	wo = level.waypoints[ best ].origin;
+
+	for ( f = 0; f <= 1.001; f += 0.1 )
+	{
+		pt = pos + ( wo - pos ) * f;
+
+		if ( maps\mp\bots\_bot_utility::getNearestWaypoint( pt ) == best && bullettracepassed( pt + ( 0, 0, 15 ), wo + ( 0, 0, 15 ), false, undefined ) )
+		{
+			return pt;
+		}
+	}
+
+	return wo;
+}
+
+/*
+	Walks to the bombsite trigger and returns true once the bot is inside it. The goal is a point whose path really ends at the
+	site (see pml_goal_point); if the walk ends short (bad path) the bot returns false and the caller tries again.
+*/
 pml_reach_site( site, planting )
 {
-	center = ( site.curorigin[ 0 ], site.curorigin[ 1 ], site.curorigin[ 2 ] + 5 );
+	if ( !isdefined( site.pml_goalpt ) )
+	{
+		site.pml_goalpt = pml_goal_point( site.curorigin + ( 0, 0, 5 ) );
+		self BotBuiltinPrintConsole( "pml: site goal point " + int( site.pml_goalpt[ 0 ] ) + "," + int( site.pml_goalpt[ 1 ] ) + "," + int( site.pml_goalpt[ 2 ] ) + " for site at " + int( site.curorigin[ 0 ] ) + "," + int( site.curorigin[ 1 ] ) + "," + int( site.curorigin[ 2 ] ) );
+	}
+
+	goalpt = site.pml_goalpt;
 
 	if ( !self istouching( site.trigger ) )
 	{
-		self SetScriptGoal( center, 30 );
+		self SetScriptGoal( goalpt, 10 );
 
 		if ( planting )
 		{
@@ -2408,21 +2560,21 @@ pml_reach_site( site, planting )
 		return self istouching( site.trigger );
 	}
 
-	// walk the last stretch onto the trigger. Bot Warfare sends a bot with NO script goal to a random waypoint, which
-	// overrides any direct botSetMoveTo, so the walk is driven by a small-radius script goal instead
-	if ( !self istouching( site.trigger ) && distance2d( self.origin, site.curorigin ) < 400 )
+	// still outside the trigger after reaching the goal point: shuffle onto it with a small-radius script goal
+	// (a bot with NO script goal wanders to a random waypoint and would override any direct botSetMoveTo)
+	if ( !self istouching( site.trigger ) && distance2d( self.origin, site.curorigin ) < 250 )
 	{
-		self SetScriptGoal( site.curorigin + ( 0, 0, 5 ), 8 );
+		self SetScriptGoal( goalpt, 8 );
 
 		t0 = gettime();
 
-		while ( !self istouching( site.trigger ) && gettime() - t0 < 4500 && isalive( self ) && level.bombplanted != planting )
+		while ( !self istouching( site.trigger ) && gettime() - t0 < 3000 && isalive( self ) && level.bombplanted != planting )
 		{
 			wait 0.1;
 
 			if ( !self HasScriptGoal() )
 			{
-				self SetScriptGoal( site.curorigin + ( 0, 0, 5 ), 8 );
+				self SetScriptGoal( goalpt, 8 );
 			}
 		}
 
@@ -2443,7 +2595,14 @@ pml_press_use( site, planting )
 	self.pml_usebusy_until = gettime() + int( ( total + 2 ) * 1000 );
 	self maps\mp\bots\_bot_internal::botSetMoveTo( self.origin );
 	self SetScriptGoal( self.origin, 32 );
-	self maps\mp\bots\_bot_script::bot_wait_stop_move();
+	// wait for the bot to stand still, but never forever: a bot that keeps dithering on the site (stepping on and off a
+	// crate, pushed by a teammate) would otherwise freeze here until the round ends with the plant never started
+	w0 = gettime();
+
+	while ( ( !self isonground() || lengthsquared( self getvelocity() ) > 1 ) && gettime() - w0 < 2000 && isalive( self ) )
+	{
+		wait 0.1;
+	}
 
 	t = 0;
 	lastpress = -9;

@@ -115,3 +115,33 @@ Evidence (10 bots, ~13 min per map, real time, local server logs):
 - Script errors 0 on all runs. Stuck events in bomb2: Crash 1, Convoy 0, Overgrown 4 (one 20 s LOOP at about (-673,-4684,-143), a new spot not seen in T13; not investigated).
 - Not verified: the other 18 maps were not re-run with the final bomb code; defender behaviour against human players; anything a human would see on screen. Rounds where no plant happens are often a carrier dying first, which is normal play.
 - Defenders only start a defuse once the bomb has about 8-24 s left (retake timing). That is deliberate, but it can look like ignoring the bomb.
+
+## T15 - Planting on the six Promod maps, Veteran and Elite (v1.1.2, 2026-12-28)
+
+Reported: on Crash (Elite) bots did not try to plant; carriers walked toward the site, turned around and repeated.
+
+Root causes (from per-second bot traces and in-game A* logging, not from watching a screen):
+1. **Wrong A* goal waypoint.** Bot Warfare ends a path at the waypoint nearest to the goal and, if that waypoint cannot see the goal point, falls back to the nearest waypoint with sight on the WHOLE map. The carrier's goal (site centre + 5 units) failed that check on Crash site A, so the path ended at a waypoint about 1,800 units away (wp 50). The bot walked there, then straight back at the site, hit the platform wall, gave up, and repeated. Fix: `pml_goal_point()` picks a point next to the site whose nearest waypoint is on the same level and can see it; used for the bombsite and for the bomb pickup.
+2. **Bogus waypoint link on Crash.** Link 181-180 climbs 168 units in a straight line along a wall, so bots walked underneath the platform and got stuck. Removed; the route now uses the real stairs (183-164-165-221-166-167-177).
+3. **Learned link cuts could remove the only short route** (stairs to a site). A stall-based cut is now refused unless a detour of at most 8 links exists.
+4. **Carrier stopped to shoot far targets.** Bot Warfare halts a bot to fight any visible target; Elite sees from 12,000 units. A carrier that has committed to the plant now ignores targets farther than 1,000 units while walking.
+5. **Commit time used straight-line distance**, 15-80% short of the real walking distance (Crash A 2239 vs 3574 units). It now uses the A* path length.
+6. **Plant could hang forever.** The wait for the bot to stand still before pressing use had no timeout; a bot dithering on the site (seen on Crossfire) never started the plant. Now bounded to 2 s.
+
+Evidence (10 bots, ~12 min per run, real time, local server logs; 3 servers at a time):
+| Map | Preset | Rounds | Carriers that committed | Started plant | Died first | Bombs planted | Defused |
+|---|---|---|---|---|---|---|---|
+| mp_backlot | veteran / elite | 7 / 9 | 6 / 5 | 6 / 4 | 0 / 0 | 6 / 3 | 1 / 1 |
+| mp_citystreets | veteran / elite | 9 / 8 | 6 / 7 | 5 / 6 | 0 / 1 | 5 / 4 | 1 / 1 |
+| mp_crash | veteran / elite | 10 / 11 | 8 / 4 | 6 / 4 | 2 / 0 | 3 / 4 | 2 / 1 |
+| mp_crossfire | veteran / elite | 11 / 11 | 6 / 5 | 3 / 5 | 1 / 0 | 2 / 4 | 0 / 1 |
+| mp_strike | veteran / elite | 8 / 10 | 7 / 6 | 4 / 3 | 3 / 3 | 3 / 3 | 0 / 1 |
+| mp_vacant | veteran / elite | 8 / 9 | 8 / 7 | 4 / 2 | 4 / 4 | 2 / 2 | 1 / 1 |
+| **Total** | veteran / elite | 53 / 58 | 41 / 34 | 28 / 24 | 10 / 8 | 21 / 20 | 5 / 6 |
+
+- Backlot, Citystreets and Crash ran as tag m2, Crossfire/Strike/Vacant as tag m3 (m3 includes fix 6; m2 was run before it).
+- A carrier that commits to the plant either starts it (28 of 41 Veteran, 24 of 34 Elite) or dies on the way (10 / 8); only 3 / 2 did neither.
+- Crash site A, which never planted in the earlier Elite and Veteran runs, planted on both presets.
+- Script errors 0 on all 18 runs. Movement: 0 loops and 0 spins in the final m3 runs; m2 had one 20 s loop (Citystreets, Veteran, not a carrier) and a Crossfire spin that fix 6 removed (not re-run on Crossfire Elite with other seeds). Short stalls (8-12 s) remain.
+- About one round in three ends with a plant (21 of 53 Veteran, 20 of 58 Elite). The rest end by elimination or a dead carrier before the plant window (the plan plants in the last 20-30 s on purpose).
+- Not verified: the other 15 stock maps; behaviour with human players; anything seen on screen. The Elite difficulty itself does not change the plant logic; it only changes aim and perception.

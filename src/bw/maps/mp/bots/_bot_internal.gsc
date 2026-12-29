@@ -2157,7 +2157,14 @@ killWalkCauseNoWaypoints()
 walk_loop()
 {
 	hasTarget = isdefined( self.bot.target ) && isdefined( self.bot.target.entity ) && !self.bot.prio_objective;
-	
+
+	// pmlbots: a bomb carrier on its way to plant does not stop to trade shots with an enemy far across the map
+	// (high difficulties see and engage from very far, which froze carriers in the open)
+	if ( hasTarget && isdefined( self.pml_commit_t ) && !level.bombplanted && isdefined( self.bot.target.dist ) && self.bot.target.dist > 1000 )
+	{
+		hasTarget = false;
+	}
+
 	if ( hasTarget )
 	{
 		curweap = self getcurrentweapon();

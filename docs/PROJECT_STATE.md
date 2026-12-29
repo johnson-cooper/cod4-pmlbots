@@ -1,6 +1,6 @@
 # PROJECT STATE (update after every milestone)
 
-Last updated: 2026-12-28 (v1.1.1)
+Last updated: 2026-12-28 (v1.1.2)
 Branch: `read-master-prompt-coordinate` (worktree of promodcod4xbots), tracks `origin/main` (github.com/johnson-cooper/cod4-pmlbots). Spec: `../PROMOD_COMPETITIVE_BOTS_ORCA_MASTER_PROMPT.md`
 
 ## Milestone status

@@ -6,7 +6,7 @@ and they use the same classes, weapons, grenades and rules as a human player. No
 
 It runs a private, loopback-only CoD4x dedicated server on your machine (`127.0.0.1`). It never connects to public servers.
 
-> **Status: v1.1.1, early release.** Developed and tested with server-side logs on a Windows 11 PC. See [Tested / known limits](#tested--known-limits)
+> **Status: v1.1.2, early release.** Developed and tested with server-side logs on a Windows 11 PC. See [Tested / known limits](#tested--known-limits)
 > before you rely on anything. Feedback and bug reports are welcome (open an issue).
 
 ## What you get
@@ -43,7 +43,7 @@ It runs a private, loopback-only CoD4x dedicated server on your machine (`127.0.
 
 ## Install (about 2 minutes)
 
-1. Download `PMLBots-1.1.1-windows.zip` from the [Releases page](https://github.com/johnson-cooper/cod4-pmlbots/releases) and extract it somewhere that isn't
+1. Download `PMLBots-1.1.2-windows.zip` from the [Releases page](https://github.com/johnson-cooper/cod4-pmlbots/releases) and extract it somewhere that isn't
    inside your game folder, e.g. `C:\PMLBots`.
 2. Double-click **`Install.bat`**. It finds your game, downloads Promod 2.20 and the CoD4x server 21.3 from their official GitHub releases
    (SHA-256 verified), builds a separate server folder, and adds `Mods\pmlbots` (Promod files only) to your CoD4 folder.
@@ -87,6 +87,7 @@ Honest list — please read:
 - **Tested:** server-side with 10 bots and via logs (kills, headshot rates, plant/defuse timing, class choices, grenade throws). Full results in
   [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md). Skill levels separate clearly in bot-vs-bot tests (e.g. Elite vs Rookie 35:5 kills) but the samples are small, and
   "feels like a human" has been judged by a single player, not measured.
+- **Planting on the Promod maps (v1.1.2):** 12 runs (Backlot, Crash, Crossfire, Citystreets, Strike, Vacant at Veteran and Elite) from server logs: committed carriers started the plant in 52 of 75 cases and died on the way in 18; 41 bombs planted in 111 rounds. About one round in three ends with a plant (rounds often end by elimination first). Other stock maps were not re-tested. Details in `docs/TEST_RESULTS.md` (T15).
 - **Bomb handling (v1.1.1):** pickup, carry, plant and defuse were checked from server logs on 8 maps (92 rounds: bomb picked up in 65, 29 planted, 6 defused). Only Crash, Convoy and Overgrown ran the final bomb code; defenders deliberately start defusing late (about 8-24 s left). Details in `docs/TEST_RESULTS.md` (T14).
 - **Stuck / loop testing (v1.1.0):** every stock map (all 21) was run for ~13 minutes with 10 bots and per-second movement telemetry, and the logs were scanned for
   bots standing still, walking in circles or spinning. Before the fixes the six playbook maps showed 49 such events (longest 79 s); after the fixes the same maps show
