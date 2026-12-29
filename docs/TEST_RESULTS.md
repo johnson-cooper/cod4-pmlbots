@@ -145,3 +145,30 @@ Evidence (10 bots, ~12 min per run, real time, local server logs; 3 servers at a
 - Script errors 0 on all 18 runs. Movement: 0 loops and 0 spins in the final m3 runs; m2 had one 20 s loop (Citystreets, Veteran, not a carrier) and a Crossfire spin that fix 6 removed (not re-run on Crossfire Elite with other seeds). Short stalls (8-12 s) remain.
 - About one round in three ends with a plant (21 of 53 Veteran, 20 of 58 Elite). The rest end by elimination or a dead carrier before the plant window (the plan plants in the last 20-30 s on purpose).
 - Not verified: the other 15 stock maps; behaviour with human players; anything seen on screen. The Elite difficulty itself does not change the plant logic; it only changes aim and perception.
+
+## T16 - Plant / defuse hold: sky stare and spin (v1.1.3, 2026-12-29)
+
+Reported: on Crossfire bots reach the bombsite, then look at the sky and spin in circles instead of planting or defusing.
+
+Method: new 4 Hz near-site log (`PMLN`: pitch, yaw, speed, aim state; `scripts/analyze_site.py`), reproduced on Crossfire Veteran first, then all six maps at both presets.
+
+Root causes:
+1. **Stale / self-pointing look target.** Bot Warfare aims an idle bot at its last walk goal. Once the bot stands on the site that point is on top of the bot (the aim vector collapses and the yaw flips every frame) or at a stale height above it (a defuser that started on a crate then dropped to the floor stared straight up: pitch -85). Baseline Crossfire run: 39 samples with pitch below -45. Fix: a look point within 48 units (horizontal) is ignored, and the hold sets its own aim at the bomb.
+2. **Walking off the site.** The script goal was cleared on arrival, so the bot wandered to a random waypoint just as the 6 s hold timer started; the hold ran out away from the site (plant "failed", 100+ units away). Fix: the goal is kept until the hold begins, then movement is frozen with `stop_move` for the hold; a bot not inside the trigger after stopping skips the hold instead of burning it.
+3. **Random prone/crouch during the hold** (prone 80% of the time, changing mid-hold). Now stand or crouch only, back to standing afterwards.
+4. **Missed use press.** One carrier stood in the trigger for 6 s without the plant registering, then planted 7 s later from the same spot. The retry re-pressed the button without releasing it first. Now it releases, then presses again, every 0.8 s while not registered.
+
+Results (10 bots, ~10 min per run, 3 servers at a time, local server logs; script errors 0 on all 36 runs below):
+| Build | Plant starts | Plant failed | Defuse starts | Defuse failed | Spin windows |
+|---|---|---|---|---|---|
+| before (Crossfire Veteran only) | 4 | 1 | 2 | 1 | 0 |
+| fix 1-3 partial (cx2, 12 runs) | 49 | 4 | 23 | 0 | 0 |
+| + stand-still hold (cx3, 12 runs) | 48 | 2 | 12 | 1 | 0 |
+| **final (cx4, 12 runs)** | **41** | **0** | **23** | **2** | **0** |
+
+- Final run per preset: Veteran 22 plant starts, 20 bombs planted, 13 defuse starts, 8 defused; Elite 19 plant starts, 17 planted, 10 defuse starts, 7 defused (a start can end with the carrier killed mid-plant).
+- Crossfire in the final run: 6 plant starts / 5 planted, 4 defuse starts / 2 defused, 0 sky-stare samples, 0 spins.
+- Both final defuse failures were `touch=0` (the defuser ended outside the trigger, d2 49 and 185); not investigated further.
+- Sky samples: 0 on every map except Crash Elite (113 samples). Those are attackers holding still under the site A platform, looking up at the elevated site; the view is stable and none of it happens during a plant or defuse.
+- Not verified: other stock maps, behaviour with human players, anything seen on screen.
+

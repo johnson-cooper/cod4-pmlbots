@@ -60,6 +60,7 @@ pml_sd_think()
 
 	self thread pml_release_on_death();
 	self thread pml_telemetry();
+	self thread pml_nearsite_log();
 	self thread pml_watchdog();
 
 	if ( self.team == game[ "attackers" ] )
@@ -1061,6 +1062,79 @@ pml_telemetry()
 		o = self.origin;
 
 		logprint( "PMLT;" + gettime() + ";" + self.name + ";" + self.team + ";" + self.pml_role + ";" + int( o[ 0 ] ) + ";" + int( o[ 1 ] ) + ";" + int( o[ 2 ] ) + ";" + int( length( v ) ) + ";" + int( ang[ 1 ] ) + ";" + goald + ";" + tgt + ";" + hold + ";" + arr + ";" + act + ";" + key + ";" + self getstance() + ";" + int( pml_timepassed() ) + ";" + self.bot.next_wp + ";" + self.bot.last_next_wp + ";" + getNearestWaypoint( self.origin ) + "\n" );
+	}
+}
+
+/*
+	Fast (4 Hz) view-angle / aim-state log for a bot within 350 units of a bombsite. Used to diagnose bots that reach a site
+	and then spin or stare at the sky. Off unless pml_telemetry is 1.
+*/
+pml_nearsite_log()
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+	level endon( "game_ended" );
+
+	if ( !getdvarint( "pml_telemetry" ) )
+	{
+		return;
+	}
+
+	for ( ;; )
+	{
+		wait 0.25;
+
+		if ( !isdefined( level.bombzones ) )
+		{
+			continue;
+		}
+
+		near = -1;
+
+		for ( z = 0; z < level.bombzones.size; z++ )
+		{
+			if ( distance2d( self.origin, level.bombzones[ z ].curorigin ) < 350 )
+			{
+				near = z;
+			}
+		}
+
+		if ( near < 0 )
+		{
+			continue;
+		}
+
+		site = level.bombzones[ near ];
+		ang = self getplayerangles();
+		aimd = -1;
+
+		if ( isdefined( self.bot.script_aimpos ) )
+		{
+			aimd = int( distance( self geteye(), self.bot.script_aimpos ) );
+		}
+
+		tg = -1;
+
+		if ( isdefined( self.bot.towards_goal ) )
+		{
+			tg = int( distance( self geteye(), self.bot.towards_goal + ( 0, 0, self getEyeHeight() ) ) );
+		}
+
+		use = 0;
+
+		if ( self isPlanting() || self isDefusing() )
+		{
+			use = 1;
+		}
+
+		tgt = 0;
+
+		if ( isdefined( self.bot.target ) )
+		{
+			tgt = 1;
+		}
+
+		logprint( "PMLN;" + gettime() + ";" + self.name + ";" + self.team + ";" + int( distance2d( self.origin, site.curorigin ) ) + ";" + int( ang[ 0 ] ) + ";" + int( ang[ 1 ] ) + ";" + int( length( self getvelocity() ) ) + ";" + self getstance() + ";" + self istouching( site.trigger ) + ";" + use + ";aim=" + aimd + ";tg=" + tg + ";nwp=" + self.bot.next_wp + ";" + self.bot.second_next_wp + ";tgt=" + tgt + ";sg=" + self HasScriptGoal() + ";bp=" + level.bombplanted + ";busy=" + isdefined( self.pml_usebusy_until ) + "\n" );
 	}
 }
 
@@ -2443,7 +2517,7 @@ pml_do_plant( plan, site, rem )
 
 	self BotBuiltinPrintConsole( "pml: " + self.name + " PLANT start, round clock remaining " + int( rem ) + "s, travel " + int( ( gettime() - self.pml_commit_t ) / 1000 ) + "s" );
 
-	self maps\mp\bots\_bot_script::BotRandomStance();
+	self pml_use_stance();
 	self pml_press_use( site, true );
 
 	self ClearScriptGoal();
@@ -2552,11 +2626,22 @@ pml_reach_site( site, planting )
 			return false;
 		}
 
-		self ClearScriptGoal();
+		// Keep the goal once the bot is inside the trigger: with no script goal Bot Warfare sends the bot wandering to a
+		// random waypoint, and the plant/defuse hold timer then runs out while it walks back (a plant that "failed" after
+		// the bot walked 100+ units away on Crossfire). pml_press_use replaces the goal with the bot's own position.
+		if ( !self istouching( site.trigger ) )
+		{
+			self ClearScriptGoal();
+		}
 	}
 
 	if ( level.bombplanted == planting )
 	{
+		if ( !self istouching( site.trigger ) )
+		{
+			self ClearScriptGoal();
+		}
+
 		return self istouching( site.trigger );
 	}
 
@@ -2578,7 +2663,10 @@ pml_reach_site( site, planting )
 			}
 		}
 
-		self ClearScriptGoal();
+		if ( !self istouching( site.trigger ) )
+		{
+			self ClearScriptGoal();
+		}
 	}
 
 	return self istouching( site.trigger );
@@ -2593,15 +2681,31 @@ pml_press_use( site, planting )
 {
 	total = ( site.usetime / 1000 ) + 1.0;
 	self.pml_usebusy_until = gettime() + int( ( total + 2 ) * 1000 );
+
+	// Freeze Bot Warfare's walking for the whole hold. A script goal at the bot's own position does not work: the bot is still moving
+	// when the goal is taken, overshoots it, and the walk code then paths back around a wall (the carrier walked 100+ units off the
+	// site and the hold timer ran out). stop_move makes walk() just stand still; kill_goal ends any walk already running.
+	self.bot.stop_move = true;
+	self notify( "kill_goal" );
+	self ClearScriptGoal();
 	self maps\mp\bots\_bot_internal::botSetMoveTo( self.origin );
-	self SetScriptGoal( self.origin, 32 );
-	// wait for the bot to stand still, but never forever: a bot that keeps dithering on the site (stepping on and off a
-	// crate, pushed by a teammate) would otherwise freeze here until the round ends with the plant never started
+	self SetScriptAimPos( self pml_use_aimpos( site ) );
+
+	// wait for the bot to stand still, but never forever (a bot pushed around by a teammate would otherwise freeze here)
 	w0 = gettime();
 
-	while ( ( !self isonground() || lengthsquared( self getvelocity() ) > 1 ) && gettime() - w0 < 2000 && isalive( self ) )
+	while ( ( !self isonground() || lengthsquared( self getvelocity() ) > 1 ) && gettime() - w0 < 1500 && isalive( self ) )
 	{
-		wait 0.1;
+		wait 0.05;
+	}
+
+	// not inside the trigger after stopping: do not burn the hold time out here, let the caller walk back in
+	if ( isalive( self ) && !self istouching( site.trigger ) )
+	{
+		self.bot.stop_move = false;
+		self ClearScriptAimPos();
+		self.pml_usebusy_until = undefined;
+		return;
 	}
 
 	t = 0;
@@ -2610,20 +2714,67 @@ pml_press_use( site, planting )
 
 	while ( t < total && isalive( self ) && level.bombplanted != planting )
 	{
-		if ( t - lastpress >= 1.2 && ( t < 0.2 || !site isInUse() ) )
+		if ( t - lastpress >= 0.8 && ( t < 0.2 || !site isInUse() ) )
 		{
+			// the game starts a plant/defuse on a fresh press of the use button: when the first press was missed, release for a
+			// moment before pressing again (re-pressing while the button is still held gives it no new press to react to)
+			if ( t >= 0.2 )
+			{
+				self notify( "bot_use" );
+				self BotBuiltinBotAction( "-activate" );
+				wait 0.1;
+				t += 0.1;
+			}
+
 			lastpress = t;
 			self thread BotPressUse( total - t + 0.5 );
 		}
 
-		self maps\mp\bots\_bot_internal::botSetMoveTo( self.origin );
 		wait 0.1;
 		t += 0.1;
 	}
 
 	self notify( "bot_use" );
 	self BotBuiltinBotAction( "-activate" );
+	self.bot.stop_move = false;
+	self ClearScriptAimPos();
+	self maps\mp\bots\_bot_internal::stand();
 	self.pml_usebusy_until = undefined;
+}
+
+/*
+	A stable place to look while holding use on the bomb: out in the direction of the bomb and a little below eye level, never the
+	bot's own position. Bot Warfare otherwise looks at its last walk goal, which is a point at (or stale height above) the bot
+	itself once it stands on the site, so the view pointed at the sky and the yaw flipped from frame to frame.
+*/
+pml_use_aimpos( site )
+{
+	eye = self geteye();
+	d = ( site.curorigin[ 0 ] - self.origin[ 0 ], site.curorigin[ 1 ] - self.origin[ 1 ], 0 );
+
+	if ( length( d ) < 12 )
+	{
+		ang = self getplayerangles();
+		d = anglestoforward( ( 0, ang[ 1 ], 0 ) );
+		d = ( d[ 0 ], d[ 1 ], 0 );
+	}
+
+	d = vectornormalize( d );
+
+	return ( eye[ 0 ] + d[ 0 ] * 160, eye[ 1 ] + d[ 1 ] * 160, eye[ 2 ] - 40 );
+}
+
+/* Stance for planting/defusing: standing or crouched like a player (a bot lying prone on the site and flipping stance mid-hold looked broken). */
+pml_use_stance()
+{
+	if ( randomint( 100 ) < 35 )
+	{
+		self maps\mp\bots\_bot_internal::crouch();
+	}
+	else
+	{
+		self maps\mp\bots\_bot_internal::stand();
+	}
 }
 
 pml_postplant()
@@ -3042,7 +3193,7 @@ pml_do_defuse( site, bt )
 
 	self BotBuiltinPrintConsole( "pml: " + self.name + " DEFUSE start, bomb remaining " + int( bt ) + "s" );
 
-	self maps\mp\bots\_bot_script::BotRandomStance();
+	self pml_use_stance();
 	self pml_press_use( site, false );
 
 	self ClearScriptGoal();

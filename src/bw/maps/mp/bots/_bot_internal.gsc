@@ -1985,7 +1985,10 @@ aim_loop()
 			lookat = self.bot.towards_goal;
 		}
 		
-		if ( isdefined( lookat ) )
+		// pmlbots: ignore a look-at point within 48 units (horizontally) of the bot. A bot standing on its goal would otherwise
+		// aim at a point on top of itself: the aim vector then collapses to the opposite of its own heading, so the view flipped
+		// every frame (spinning) or pointed at the sky when the stale goal sat above it.
+		if ( isdefined( lookat ) && distance2d( lookat, eyePos ) > 48 )
 		{
 			self thread bot_lookat( lookat + ( 0, 0, self getEyeHeight() ), aimspeed );
 		}
